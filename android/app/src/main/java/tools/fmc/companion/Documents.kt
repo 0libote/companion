@@ -22,10 +22,10 @@ import tools.fmc.companion.wire.u8
 // backend documents, never paths supplied by the watch. Writes are bounded, revision checked and journaled for
 // idempotent retries. Only UTF-8 .md/.markdown/.txt files are visible.
 
-internal data class DictateDocument(val id: String, val name: String, val modified: Long)
+internal data class DocumentEntry(val id: String, val name: String, val modified: Long)
 
-internal interface DictateDocuments {
-    fun entries(tree: String): List<DictateDocument> = emptyList()
+internal interface DocumentBackend {
+    fun entries(tree: String): List<DocumentEntry> = emptyList()
     fun permit(tree: String): String
     fun children(tree: String): Set<String>
     fun create(tree: String, name: String): String
@@ -97,7 +97,7 @@ private fun previewOf(bytes: ByteArray): String {
     return ""
 }
 
-internal class DocumentStore(private val root: File, private val backend: DictateDocuments) {
+internal class DocumentStore(private val root: File, private val backend: DocumentBackend) {
     private data class Mapping(val id: String, val uri: String, var name: String, var deleted: Boolean)
     private data class Op(val op: String, var done: Boolean, val id: String, val rev: Long, val name: String, val kind: String)
     private data class Snapshot(val total: Int, val entries: List<ByteArray>)
@@ -111,17 +111,12 @@ internal class DocumentStore(private val root: File, private val backend: Dictat
     private fun load(pkg: String): JSONObject = states.getOrPut(pkg) {
         val file = stateFile(pkg)
         val state = if (file.exists()) runCatching { JSONObject(file.readText()) }.getOrElse { JSONObject() } else JSONObject()
-        if (pkg == "dictate" && state.optString("folder").isEmpty()) {
-            val legacy = File(root.parentFile, "dictate/folder.json")
-            if (legacy.exists()) {
-                runCatching { JSONObject(legacy.readText()) }.getOrNull()?.let { old ->
-                    val uri = old.optString("uri")
-                    if (uri.isNotEmpty()) {
-                        state.put("folder", uri)
-                        state.put("folder_name", old.optString("name"))
-                        save(pkg, state)
-                    }
-                }
+        if (!file.exists()) {
+            LegacyFolder.read(root, pkg)?.let { (uri, name) ->
+                state.put("folder", uri)
+                state.put("folder_name", name)
+                save(pkg, state)
+                LegacyFolder.forget(root, pkg)
             }
         }
         state
@@ -250,7 +245,7 @@ internal class DocumentStore(private val root: File, private val backend: Dictat
     private fun scan(pkg: String, state: JSONObject, tree: String): Snapshot {
         val list = mappings(state)
         val entries = runCatching { backend.entries(tree) }.getOrElse { throw RpcError(RpcStatus.UNAVAILABLE) }
-            .filter { allowedName(it.name) }.sortedWith(compareByDescending<DictateDocument> { it.modified }.thenBy { it.name })
+            .filter { allowedName(it.name) }.sortedWith(compareByDescending<DocumentEntry> { it.modified }.thenBy { it.name })
         val present = entries.map { it.id }.toSet()
         list.removeAll { !it.deleted && it.uri !in present }
         val out = mutableListOf<ByteArray>()
@@ -282,7 +277,7 @@ internal class DocumentStore(private val root: File, private val backend: Dictat
                 "create" -> {
                     val list = mappings(state)
                     val existing = list.firstOrNull { it.id == op.id && !it.deleted }
-                    val entry = existing?.let { DictateDocument(it.uri, it.name, 0L) }
+                    val entry = existing?.let { DocumentEntry(it.uri, it.name, 0L) }
                         ?: runCatching { backend.entries(tree) }.getOrNull()?.firstOrNull { it.name == op.name }
                         ?: return null
                     val bytes = runCatching { backend.read(tree, entry.id) }.getOrNull() ?: return null
@@ -457,9 +452,24 @@ internal class DocumentStore(private val root: File, private val backend: Dictat
 }
 
 internal val documentStore by lazy {
-    DocumentStore(File(appContext.noBackupFilesDir, "documents"), AndroidDictateDocuments(appContext))
+    DocumentStore(File(appContext.noBackupFilesDir, "documents"), AndroidDocumentBackend(appContext))
 }
 
 internal fun selectDocumentFolder(pkg: String, tree: String) = documentStore.select(pkg, tree)
 internal fun documentFolderName(pkg: String) = documentStore.folderName(pkg)
 internal fun hasDocumentFolder(pkg: String) = documentStore.hasFolder(pkg)
+
+/** Import the pre-documents folder once, after which only the per-package store is used. */
+private object LegacyFolder {
+    private fun source(root: File, pkg: String) =
+        if (pkg == "dictate") File(root.parentFile, "dictate/folder.json") else null
+
+    fun read(root: File, pkg: String): Pair<String, String>? {
+        val file = source(root, pkg) ?: return null
+        if (!file.exists()) return null
+        val old = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return null
+        return old.optString("uri").takeIf { it.isNotEmpty() }?.let { it to old.optString("name") }
+    }
+
+    fun forget(root: File, pkg: String) { source(root, pkg)?.delete() }
+}

@@ -35,6 +35,13 @@ struct WatchApp: Identifiable {
         return latest
     }
 
+    /// Every word of the search is in its name, summary, author or category (its English id too: "game").
+    @MainActor func matches(_ query: String) -> Bool {
+        let l = StoreApps.shared.listing(name)
+        let text = [title, name, l?.summary ?? "", l?.author ?? "", l?.catalog.category.title ?? "", l?.catalog.category.rawValue ?? ""].joined(separator: "\n")
+        return query.split(separator: " ").allSatisfy { text.localizedStandardContains($0) }
+    }
+
     /// The apps on the watch, by slot; on figOS its `app list` (id, the version figOS kept with it, its size).
     static func onWatch(_ loader: LoaderState?) -> [WatchApp] {
         guard let loader else { return [] }
@@ -254,6 +261,16 @@ func versionText(_ v: UInt32) -> String { v >= 1024 ? "\(v >> 20).\(v >> 10 & 10
         }
     }
 
+    /// By slug, else by name. A slug always wins and a figOS app never takes a name from another: both have a Calendar,
+    /// and the wrong one here is the wrong package installed.
+    nonisolated static func index(_ all: [Listing]) -> [String: Listing] {
+        var out: [String: Listing] = [:]
+        for l in all where l.device == figosDevice { out[l.name.lowercased()] = l }
+        for l in all where l.device != figosDevice { out[l.name.lowercased()] = l }
+        for l in all { out[l.slug.lowercased()] = l }
+        return out
+    }
+
     func listing(_ package: String) -> Listing? { byKey[package.lowercased()] }
     func latest(_ package: String) -> PackageHeader? { listing(package).flatMap { headers[$0.slug] } }
 
@@ -274,7 +291,7 @@ func versionText(_ v: UInt32) -> String { v >= 1024 ? "\(v >> 20).\(v >> 10 & 10
         guard let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)),
               let page = try? JSONDecoder().decode(Page.self, from: data) else { return }
         loaded = true
-        var byKey: [String: Listing] = [:], all: [Listing] = []
+        var all: [Listing] = []
         for r in page.items {
             // ponytail: SVG icons have no image decoder here, those apps keep the letter tile
             let files = Account.base.appending(path: "api/files/\(r.collectionId)/\(r.id)")
@@ -286,12 +303,10 @@ func versionText(_ v: UInt32) -> String { v >= 1024 ? "\(v >> 20).\(v >> 10 & 10
                             downloads: r.downloads ?? 0,
                             screenshots: (r.screenshots ?? []).map { files.appending(path: $0) },
                             catalog: resolveCatalog(name: r.name, slug: r.slug, summary: r.summary ?? "", description: r.description ?? ""))
-            byKey[r.slug.lowercased()] = l
-            byKey[r.name.lowercased()] = l
             all.append(l)
         }
         all.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        (self.byKey, self.all) = (byKey, all)
+        (byKey, self.all) = (Self.index(all), all)
         // ponytail: one 64-byte request per store app, a few dozen at most; a field with the header's u32 on the
         // store record would make this one request
         headers = await withTaskGroup(of: (String, PackageHeader)?.self) { group in
@@ -357,11 +372,10 @@ struct AppsTab: View {
                 .navigationDestination(for: String.self) { value in
                     // "store:<name>" from All: the store page; a bare name: the app's settings
                     // "headers:<name>|<host>": the headers its requests to that host carry
-                    // "groqkey:<name>": the Groq API key of audio.transcribe
+                    // "hostedkey:<name>": speech settings for audio.transcribe
                     if value == "firmware" { FirmwareView() }
-                    else if value.hasPrefix("list:") { StoreListView(kind: String(value.dropFirst(5))) }
                     else if value.hasPrefix("store:") { AppView(name: String(value.dropFirst(6)), store: true) }
-                    else if value.hasPrefix("groqkey:") { GroqKeyView(package: String(value.dropFirst(8))) }
+                    else if value.hasPrefix("hostedkey:") { SpeechSettingsView(package: String(value.dropFirst("hostedkey:".count))) }
                     else if value.hasPrefix("headers:") {
                         let p = value.dropFirst(8).split(separator: "|", maxSplits: 1).map(String.init)
                         HeadersView(package: p[0], host: p.count > 1 ? p[1] : "")
@@ -576,6 +590,7 @@ struct AppsView: View {
     @State private var editMode = EditMode.inactive
     @State private var picking = false
     @State private var query = ""
+    @State private var filter = StoreFilter()
     /// the app a swipe asked to delete, till the dialog answers
     @State private var deleting: WatchApp?
 
@@ -583,12 +598,11 @@ struct AppsView: View {
         // Installed is the watch's list: nothing until it is read, not the apps that only asked for something
         let loader = watch.listedLoader
         let all = showAll ? WatchApp.store(loader, perms) : loader == nil ? [] : WatchApp.all(loader, perms).filter { $0.slot != nil }
-        let searched = query.isEmpty ? all : all.filter { matches($0, query) }
-        let apps = searched
+        let apps = all.filter { $0.matches(query) }
         // first load: placeholder rows; a refresh keeps the rows it has
         let loading = all.isEmpty && (showAll ? !StoreApps.shared.loaded : watch.isChecking)
-        // the Store's front page goes edge to edge: an inset grouped List clips its rows to the inset
-        let storefront = showAll && query.isEmpty && !loading
+        // the Store goes edge to edge: an inset grouped List clips its rows to the inset
+        let storefront = showAll && !loading
         List {
             Section {
                 Picker("Show", selection: $showAll) {
@@ -603,11 +617,7 @@ struct AppsView: View {
             if loading {
                 placeholders
             } else if showAll {
-                if query.isEmpty {
-                    StoreHome(apps: all)
-                } else if !apps.isEmpty {
-                    Section { ForEach(apps) { StoreRow(app: $0) } }
-                }
+                if !all.isEmpty { StoreHome(apps: all, query: query, filter: $filter) }
             } else {
                 if query.isEmpty, !editMode.isEditing { hero(loader, all) }
                 if !editMode.isEditing { requests }
@@ -619,12 +629,13 @@ struct AppsView: View {
         .overlay {
             if showAll, all.isEmpty, !loading {
                 ContentUnavailableView("No apps", systemImage: "square.grid.2x2", description: Text("Couldn't load the FMC store."))
-            } else if !query.isEmpty, searched.isEmpty, !loading {
+            } else if !showAll, !query.isEmpty, apps.isEmpty, !loading {
                 ContentUnavailableView.search(text: query)
             }
         }
         .navigationTitle("Apps")
-        .searchable(text: $query, prompt: showAll ? Text("Search the Store") : Text("Search"))
+        // always in sight: iOS hides it above the list until a pull
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: showAll ? Text("Search the Store") : Text("Search"))
         .toolbar {
             // a .wp2app from Files, for app developers: no store, no computer link to the watch
             if let file = AppUpdates.shared.fromFile {
@@ -670,11 +681,6 @@ struct AppsView: View {
             await watch.check()
             await store
         }
-    }
-
-    private func matches(_ app: WatchApp, _ q: String) -> Bool {
-        let l = StoreApps.shared.listing(app.name)
-        return [app.title, app.name, l?.summary ?? "", l?.author ?? ""].contains { $0.localizedStandardContains(q) }
     }
 
     private var placeholders: some View {
@@ -922,7 +928,8 @@ struct AppView: View {
 
     var body: some View {
         let app = WatchApp.all(watch.listedLoader, perms).first { $0.name == name } ?? WatchApp(name: name, header: nil, slot: nil)
-        let caps = perms.caps(name)
+        let requested = perms.caps(name)
+        let caps = requested.filter { $0 != "hosted" }
         let listing = StoreApps.shared.listing(name)
         List {
             if store, let listing { storeSections(app, listing) } else { settingsSections(app, caps, listing) }
@@ -1110,33 +1117,27 @@ struct AppView: View {
                                 .padding(.leading, 41)
                             }
                         }
-                        if cap == "groq" {
-                            NavigationLink(value: "groqkey:\(name)") {
-                                LabeledContent("Groq API key") {
-                                    Text(perms.groqKey(name) == nil ? String(localized: "Not set") : String(localized: "Set"))
+                        if cap == "transcription" && perms.grants(name)[cap] == true {
+                            NavigationLink(value: "hostedkey:\(name)") {
+                                LabeledContent("Speech settings") {
+                                    if perms.grants(name)["hosted"] == true && perms.endpoint(name) != nil {
+                                        Text(perms.transcriberOrder(name) == .hostedFirst ? "Cloud first" : "Phone first")
+                                    } else {
+                                        Text("Offline only")
+                                    }
                                 }
                                 .padding(.leading, 41)
                             }
-                            Picker("Transcription order", selection: Binding(
-                                get: { perms.transcriberOrder(name) },
-                                set: { perms.setTranscriberOrder(name, $0) }
-                            )) {
-                                Text("System first, Groq fallback").tag(Permissions.TranscriberOrder.systemFirst)
-                                Text("Groq first, System fallback").tag(Permissions.TranscriberOrder.groqFirst)
-                            }
-                            .padding(.leading, 41)
-                            Text("System uses Apple Speech Recognition (on-device when supported; allow Speech Recognition when prompted). Groq is optional and requires an API key.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .padding(.leading, 41)
                         }
                     }
-                    Toggle(isOn: Binding(get: { perms.showText(name) }, set: { perms.setShowText(name, $0) })) {
-                        HStack(spacing: 12) {
-                            SettingsIcon(symbol: "text.bubble.fill", color: .gray)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Show text on the watch")
-                                Text("Calendar titles and notification text").font(.footnote).foregroundStyle(.secondary)
+                    if caps.contains("calendar") || caps.contains("notifications") {
+                        Toggle(isOn: Binding(get: { perms.showText(name) }, set: { perms.setShowText(name, $0) })) {
+                            HStack(spacing: 12) {
+                                SettingsIcon(symbol: "text.bubble.fill", color: .gray)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Show text on the watch")
+                                    Text("Calendar titles and notification text").font(.footnote).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
@@ -1189,7 +1190,8 @@ struct AppView: View {
         case "weather": String(localized: "Weather")
         case "notifications": String(localized: "Notifications")
         case "notify": String(localized: "Send Notifications")
-        case "groq": String(localized: "Groq Transcription")
+        case "transcription": String(localized: "Speech transcription")
+        case "hosted": String(localized: "Allow audio uploads to your speech provider")
         case "documents": String(localized: "Documents folder")
         default: cap.hasPrefix("http:") ? String(cap.dropFirst(5)) : cap
         }
@@ -1203,7 +1205,7 @@ struct AppView: View {
         case "weather": "cloud.sun.fill"
         case "notifications": "bell.badge.fill"
         case "notify": "app.badge.fill"
-        case "groq": "waveform"
+        case "transcription", "hosted": "waveform"
         case "documents": "folder.fill"
         default: "globe"
         }
@@ -1215,7 +1217,7 @@ struct AppView: View {
         case "notify": .orange
         case "location", "reminders": .blue
         case "weather": .cyan
-        case "groq": .purple
+        case "transcription", "hosted": .purple
         case "documents": .teal
         default: .gray
         }
@@ -1340,25 +1342,85 @@ struct SettingField: View {
     }
 }
 
-/// The Groq API key of audio.transcribe: in the Keychain, never sent to the watch.
-struct GroqKeyView: View {
+struct SpeechSettingsView: View {
     let package: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var url = ""
+    @State private var model = ""
     @State private var key = ""
 
+    private var provider: Permissions.SpeechEndpoint? {
+        guard let endpoint = URL(string: url) else { return nil }
+        let value = Permissions.SpeechEndpoint(url: endpoint, model: model, token: key)
+        return value.valid ? value : nil
+    }
+
+    @State private var upload = false
+    @State private var priority: Permissions.TranscriberOrder = .systemFirst
+    @State private var loaded = false
+
     var body: some View {
+        let permissions = Permissions.shared
         List {
             Section {
-                SecureField("API key", text: $key)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                Toggle("Allow cloud transcription", isOn: $upload)
             } footer: {
-                Text("Used to send \(package)'s recordings to Groq's whisper-large-v3-turbo for transcription. It stays on this iPhone in the Keychain and is sent only to api.groq.com; it never goes to the watch.")
+                Text("Offline speech uses the language installed on this phone.")
+            }
+            if upload {
+                Section {
+                    Picker("Try first", selection: $priority) {
+                        Text("Phone").tag(Permissions.TranscriberOrder.systemFirst)
+                        Text("Cloud").tag(Permissions.TranscriberOrder.hostedFirst)
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("Transcription order")
+                } footer: {
+                    Text("If the first service fails, the other will try.")
+                }
+                Section {
+                    TextField("HTTPS transcription endpoint", text: Binding(
+                        get: { url }, set: { url = $0; key = "" }
+                    )).keyboardType(.URL)
+                    TextField("Model", text: $model)
+                    SecureField("API key", text: $key)
+                } header: {
+                    Text("Whisper-compatible API")
+                } footer: {
+                    Text("Your provider receives recordings from \(package). The API key stays in Keychain.")
+                }
+            }
+            Button("Save settings") {
+                permissions.set(package, "hosted", false)
+                if upload, let provider {
+                    permissions.setEndpoint(package, provider)
+                    permissions.setTranscriberOrder(package, priority)
+                    permissions.set(package, "hosted", true)
+                }
+                dismiss()
+            }.disabled(upload && provider == nil)
+            if upload && permissions.endpoint(package) != nil {
+                Button("Remove provider", role: .destructive) {
+                    permissions.set(package, "hosted", false)
+                    permissions.setEndpoint(package, nil)
+                    dismiss()
+                }
             }
         }
-        .navigationTitle("Groq API key")
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear { key = Permissions.shared.groqKey(package) ?? "" }
-        .onChange(of: key) { Permissions.shared.setGroqKey(package, key) }
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .navigationTitle("Speech settings")
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            guard let saved = permissions.endpoint(package) else { return }
+            url = saved.url.absoluteString
+            model = saved.model
+            key = saved.token
+            priority = permissions.transcriberOrder(package)
+            upload = permissions.grants(package)["hosted"] == true
+        }
     }
 }
 
@@ -1487,12 +1549,15 @@ struct StoreFilter: Equatable {
     var category: AppCategory?
     var companion: AppCompanion?
     var show = Show.all
-    var sort = Sort.newest
+    var sort = Sort.downloads
 
-    @MainActor func apply(_ apps: [WatchApp]) -> [WatchApp] {
+    /// With a search, the apps with it in the name come first.
+    @MainActor func apply(_ apps: [WatchApp], query: String = "") -> [WatchApp] {
+        let query = query.trimmingCharacters(in: .whitespaces)
         let store = StoreApps.shared
         return apps.filter { a in
             let l = store.listing(a.name)
+            if !a.matches(query) { return false }
             if let category, l?.catalog.category != category { return false }
             if let companion, l?.catalog.companion != companion { return false }
             switch show {
@@ -1502,8 +1567,9 @@ struct StoreFilter: Equatable {
             case .updates: return a.update != nil
             }
         }
-        .map { (app: $0, l: store.listing($0.name)) }
+        .map { (app: $0, l: store.listing($0.name), named: !query.isEmpty && $0.title.localizedStandardContains(query)) }
         .sorted { x, y in
+            if x.named != y.named { return x.named }
             // as the shelf: newest by `created`, ties by name
             let order: ComparisonResult = switch sort {
             case .newest: (y.l?.created ?? "").compare(x.l?.created ?? "")
@@ -1534,7 +1600,7 @@ extension StoreFilter.Sort {
         switch self {
         case .newest: String(localized: "Newest")
         case .updated: String(localized: "Recently Updated")
-        case .downloads: String(localized: "Most Downloaded")
+        case .downloads: String(localized: "Popular")
         case .name: String(localized: "Name A–Z")
         }
     }

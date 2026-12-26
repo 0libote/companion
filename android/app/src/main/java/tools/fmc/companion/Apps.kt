@@ -135,6 +135,14 @@ class WatchApp(val name: String, val header: PackageHeader? = null, val slot: In
         update != null -> str(R.string.app_version_update, versionText(header.version), versionText(update!!.version))
         else -> str(R.string.app_version, versionText(header.version))
     }
+    /** Every word of the search is in its name, summary, author or category (its English id too: "game"). */
+    fun matches(query: String): Boolean {
+        val words = query.split(" ").filter { it.isNotEmpty() }.ifEmpty { return true }
+        val l = StoreApps.listing(name)
+        val text = listOfNotNull(title, name, l?.summary, l?.author, l?.catalog?.category?.let(::categoryTitle), l?.catalog?.category?.id).joinToString("\n")
+        return words.all { text.contains(it, ignoreCase = true) }
+    }
+
     /** The store's build when it's newer than the one on the watch. */
     val update get() = header?.let { h -> StoreApps.latest(name)?.takeIf { it.version > h.version } }
 
@@ -245,10 +253,11 @@ object StoreApps {
         }
     }
 
-    /** slug and name, lowercased → listing. */
+    /** slug and name, lowercased → listing. A slug always wins and a figOS app never takes a name from another: both
+     *  have a Calendar, and the wrong one here is the wrong package installed. */
     fun parse(json: String): Map<String, Listing> {
         val items = JSONObject(json).getJSONArray("items")
-        val out = mutableMapOf<String, Listing>()
+        val all = mutableListOf<Listing>()
         for (i in 0 until items.length()) {
             val r = items.getJSONObject(i)
             val icon = r.optString("icon")
@@ -261,10 +270,10 @@ object StoreApps {
                 r.optString("description"), r.optString("author"), r.optString("version"), r.optString("abi"),
                 r.optString("source"), r.optInt("downloads"), shots, r.optString("device"), r.optString("created"), r.optString("updated"),
                 resolveCatalog(r.getString("name"), r.getString("slug"), r.optString("summary"), r.optString("description")))
-            out[r.getString("slug").lowercase()] = l
-            out[r.getString("name").lowercase()] = l
+            all += l
         }
-        return out
+        val (figos, rest) = all.partition { it.figos }
+        return (figos + rest).associateBy { it.name.lowercase() } + all.associateBy { it.slug.lowercase() }
     }
 }
 
@@ -409,7 +418,9 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
     // saveable: an app page replaces this screen in the nav, and Back must come to the same Store/Installed tab
     var showAll by rememberSaveable { mutableStateOf(AppsDemo.store) }
     var editing by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    // kept like the tab: Back from an app comes to the same search and filter
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable(stateSaver = StoreFilter.Saver) { mutableStateOf(StoreFilter()) }
     var deleting by remember { mutableStateOf<WatchApp?>(null) }
     var order by remember { mutableStateOf(AppOrder.of(context)) }
     val scope = rememberCoroutineScope()
@@ -418,17 +429,12 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
     // Installed is the watch's list: nothing until it is read, not the apps that only asked for something
     val loader = model.listedLoader
     val all = if (showAll) WatchApp.store(loader, grants) else if (loader == null) emptyList() else WatchApp.all(loader, grants).filter { it.slot != null }
-    val searched = if (query.isBlank()) all else all.filter { a ->
-        val l = StoreApps.listing(a.name)
-        listOf(a.title, a.name, l?.summary.orEmpty(), l?.author.orEmpty()).any { it.contains(query.trim(), ignoreCase = true) }
-    }
+    val apps = all.filter { it.matches(query) }
     // which of the installed apps have a settings page: their rows get the gear
     val installed = WatchApp.all(loader, grants).filter { it.slot != null }.map { it.name }
     LaunchedEffect(StoreApps.loaded, installed) {
         if (StoreApps.loaded) installed.forEach { launch { StoreApps.loadSettingsPage(it) } }
     }
-    // the Store: the front page (Store.kt) until a search, then what it finds by name
-    val apps = if (showAll) StoreFilter(sort = StoreFilter.Sort.DOWNLOADS).apply(searched) else searched
     // first load: placeholder rows; a refresh keeps the rows it has
     val loading = all.isEmpty() && if (showAll) !StoreApps.loaded else model.isChecking
     val on = AppOrder.sorted(apps.filter { it.slot != null }, order)
@@ -486,12 +492,11 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
                     }
                 }
             }
-            fun group(title: String?, list: List<WatchApp>, footer: String? = null) = item(title ?: "store") {
+            fun group(title: String, list: List<WatchApp>, footer: String? = null) = item(title) {
                 Section(title, footer) {
                     list.forEachIndexed { i, app ->
                         if (i > 0) HorizontalDivider()
-                        if (showAll) StoreRow(model, app) { open("store:${app.name}") }
-                        else NavRow(app.title, app.detail, grants.pendingCount(app.name), { open(app.name) },
+                        NavRow(app.title, app.detail, grants.pendingCount(app.name), { open(app.name) },
                             trailing = {
                                 if (app.update != null) GetButton(model, app)
                                 if (app.name in StoreApps.settingsPages) IconButton({ open("settings:${app.name}") }) {
@@ -502,7 +507,7 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
                 }
             }
             val (updates, current) = on.partition { it.update != null }
-            if (showAll) { if (query.isBlank()) { if (!loading) storeHome(model, all, open) } else if (apps.isNotEmpty()) group(null, apps) }
+            if (showAll) { if (all.isNotEmpty()) storeHome(model, all, query, filter, { filter = it }, open) }
             else {
                 // one list while editing: the order is of every app on the watch
                 if (editing) item("order") {
@@ -548,15 +553,11 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
                         }
                     }
                 }
-            } else if (apps.isEmpty() && (showAll || query.isNotBlank())) item {
+            } else if (if (showAll) all.isEmpty() else apps.isEmpty() && query.isNotBlank()) item {
                 Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.no_apps), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(when {
-                        query.isNotBlank() && searched.isEmpty() -> stringResource(R.string.no_results, query.trim())
-                        all.isEmpty() -> stringResource(R.string.store_load_failed)
-                        else -> stringResource(R.string.no_apps_match)
-                    }, color = Fmc.secondary, textAlign = TextAlign.Center)
+                    Text(if (showAll) stringResource(R.string.store_load_failed) else stringResource(R.string.no_results, query.trim()), color = Fmc.secondary, textAlign = TextAlign.Center)
                 }
             }
         }
@@ -668,10 +669,8 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
     if (value.startsWith("settings:")) return value.removePrefix("settings:").let {
         SettingsPageScreen(it, StoreApps.settingsPages[it].orEmpty(), back)
     }
-    // "list:<kind>": See all or a category of the Store (Store.kt)
-    if (value.startsWith("list:")) return StoreListScreen(model, value.removePrefix("list:"), open, back)
-    // "groqkey:<name>": the Groq API key of audio.transcribe
-    if (value.startsWith("groqkey:")) return GroqKeyScreen(value.removePrefix("groqkey:"), back)
+    // Per-app transcription settings live outside the store routes.
+    if (value.startsWith("hostedkey:")) return SpeechSettingsScreen(value.removePrefix("hostedkey:"), back)
     // "store:<name>" from All: the store page; a bare name: the app's settings (permissions, Update, Delete)
     val store = value.startsWith("store:")
     val name = value.removePrefix("store:")
@@ -689,7 +688,8 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
     InstallErrorDialog(model)
     val app = WatchApp.all(model.listedLoader, grants).firstOrNull { it.name == name } ?: WatchApp(name)
     val listing = StoreApps.listing(name)
-    val caps = grants.caps(name)
+    val requested = grants.caps(name)
+    val caps = requested.filterNot { it == "hosted" }
     val allowed = grants.of(name)
     val offInOs = caps.filter { allowed[it] == true && !osAllows(context, it) }
     Column {
@@ -839,38 +839,32 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
                                     Text("  ›", color = Fmc.secondary)
                                 }
                             }
-                            if (cap == "groq") {
-                                val priority = grants.transcribePriority(name)
-                                Row(Modifier.fillMaxWidth().padding(start = 50.dp).clickable { open("groqkey:$name") },
+                            if (cap == "transcription" && allowed[cap] == true) {
+                                val active = allowed["hosted"] == true && grants.endpoint(name) != null
+                                val status = when {
+                                    !active -> R.string.speech_offline
+                                    grants.transcribePriority(name) == TranscribePriority.HOSTED_FIRST -> R.string.transcribe_hosted_first
+                                    else -> R.string.transcribe_system_first
+                                }
+                                Row(Modifier.fillMaxWidth().clickable { open("hostedkey:$name") }
+                                    .padding(start = 50.dp).heightIn(min = 48.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
-                                    Text(stringResource(R.string.transcribe_priority), Modifier.weight(1f))
-                                    Text(stringResource(if (priority == TranscribePriority.GROQ_FIRST) R.string.transcribe_groq_first else R.string.transcribe_system_first),
-                                        color = Fmc.secondary)
+                                    Text(stringResource(R.string.hosted_key), Modifier.weight(1f))
+                                    Text(stringResource(status), color = Fmc.secondary)
                                     Text("  ›", color = Fmc.secondary)
                                 }
-                                Row(Modifier.fillMaxWidth().padding(start = 50.dp).clickable { open("groqkey:$name") },
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    Text(stringResource(R.string.groq_key), Modifier.weight(1f))
-                                    Text(stringResource(if (grants.groqKey(name) == null) R.string.groq_key_not_set else R.string.groq_key_set),
-                                        color = Fmc.secondary)
-                                    Text("  ›", color = Fmc.secondary)
-                                }
-                                Text(
-                                    stringResource(R.string.transcribe_on_device_hint),
-                                    Modifier.padding(start = 50.dp, top = 4.dp),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Fmc.secondary,
-                                )
                             }
                         }
-                        HorizontalDivider()
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            IconTile(Icons.Default.Email, Color(0xFF757575))
-                            Column(Modifier.weight(1f)) {
-                                Text(stringResource(R.string.show_text))
-                                Text(stringResource(R.string.show_text_detail), style = MaterialTheme.typography.bodyMedium, color = Fmc.secondary)
+                        if ("calendar" in caps || "notifications" in caps) {
+                            HorizontalDivider()
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                IconTile(Icons.Default.Email, Color(0xFF757575))
+                                Column(Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.show_text))
+                                    Text(stringResource(R.string.show_text_detail), style = MaterialTheme.typography.bodyMedium, color = Fmc.secondary)
+                                }
+                                Switch(grants.showText(name), { grants.setShowText(name, it) })
                             }
-                            Switch(grants.showText(name), { grants.setShowText(name, it) })
                         }
                         if (offInOs.isNotEmpty()) {
                             HorizontalDivider()
@@ -926,7 +920,8 @@ fun capTitle(cap: String) = when (cap) {
     "notifications" -> str(R.string.cap_notifications)
     "notify" -> str(R.string.cap_notify)
     "media" -> str(R.string.cap_media)
-    "groq" -> str(R.string.cap_groq)
+    "transcription" -> str(R.string.cap_transcription)
+    "hosted" -> str(R.string.cap_hosted)
     "documents" -> str(R.string.cap_documents)
     else -> cap.removePrefix("http:")
 }
@@ -939,7 +934,7 @@ private fun CapTile(cap: String) = when (cap) {
     "notifications" -> IconTile(Icons.Default.Notifications, Color(0xFFE53935))
     "notify" -> IconTile(Icons.Default.Notifications, Color(0xFFFB8C00))
     "media" -> IconTile(Icons.Default.PlayArrow, Color(0xFFD81B60))
-    "groq" -> IconTile(Icons.Default.Call, Color(0xFF8E24AA))
+    "transcription", "hosted" -> IconTile(Icons.Default.Call, Color(0xFF8E24AA))
     "documents" -> IconTile(Icons.Default.Edit, Color(0xFF546E7A))
     else -> IconTile(painterResource(R.drawable.ic_public), Color(0xFF757575))
 }
@@ -1134,28 +1129,40 @@ private fun ColumnScope.InfoStrip(app: WatchApp, listing: StoreApps.Listing) {
     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
 }
 
-/** The Groq API key and transcription priority of audio.transcribe: encrypted on the phone, never sent to the watch. */
+/** The Hosted API key and transcription priority of audio.transcribe: encrypted on the phone, never sent to the watch. */
 @Composable
-fun GroqKeyScreen(pkg: String, back: () -> Unit) {
+fun SpeechSettingsScreen(pkg: String, back: () -> Unit) {
     val context = LocalContext.current
     val grants = remember { Grants(context) }
-    var key by remember { mutableStateOf(grants.groqKey(pkg) ?: "") }
+    val saved = remember(pkg) { grants.endpoint(pkg) }
+    var url by remember { mutableStateOf(saved?.url.orEmpty()) }
+    var model by remember { mutableStateOf(saved?.model.orEmpty()) }
+    var key by remember { mutableStateOf(saved?.token.orEmpty()) }
     var priority by remember { mutableStateOf(grants.transcribePriority(pkg)) }
+    var upload by remember { mutableStateOf(saved != null && grants.of(pkg)["hosted"] == true) }
+    val provider = SpeechEndpoint(url.trim(), model.trim(), key.trim())
     Column {
-        Bar(stringResource(R.string.groq_key), back)
+        Bar(stringResource(R.string.hosted_key), back)
         LazyColumn {
             item {
+                Section(footer = stringResource(R.string.transcribe_on_device_hint)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.cap_hosted), Modifier.weight(1f))
+                        Switch(upload, { upload = it })
+                    }
+                }
+            }
+            if (upload) item {
                 Section(stringResource(R.string.transcribe_priority), footer = stringResource(R.string.transcribe_priority_footer)) {
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                         listOf(
                             TranscribePriority.SYSTEM_FIRST to R.string.transcribe_system_first,
-                            TranscribePriority.GROQ_FIRST to R.string.transcribe_groq_first,
+                            TranscribePriority.HOSTED_FIRST to R.string.transcribe_hosted_first,
                         ).forEachIndexed { i, (option, labelId) ->
                             SegmentedButton(
                                 selected = priority == option,
                                 onClick = {
                                     priority = option
-                                    grants.setTranscribePriority(pkg, option)
                                 },
                                 shape = SegmentedButtonDefaults.itemShape(i, 2),
                             ) {
@@ -1165,11 +1172,33 @@ fun GroqKeyScreen(pkg: String, back: () -> Unit) {
                     }
                 }
             }
-            item {
-                Section("api.groq.com", footer = stringResource(R.string.groq_key_footer, pkg)) {
-                    androidx.compose.material3.OutlinedTextField(key, { key = it; grants.setGroqKey(pkg, it) },
-                        Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.groq_key_label)) },
+            if (upload) item {
+                Section(stringResource(R.string.speech_api), footer = stringResource(R.string.hosted_key_footer, pkg)) {
+                    androidx.compose.material3.OutlinedTextField(url, { url = it; key = "" },
+                        Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.speech_url)) }, singleLine = true)
+                    androidx.compose.material3.OutlinedTextField(model, { model = it },
+                        Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.speech_model)) }, singleLine = true)
+                    androidx.compose.material3.OutlinedTextField(key, { key = it },
+                        Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.hosted_key_label)) },
                         singleLine = true, visualTransformation = PasswordVisualTransformation())
+                }
+            }
+            item {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PrimaryButton(stringResource(R.string.speech_save), enabled = !upload || provider.valid()) {
+                        grants.set(pkg, "hosted", false)
+                        if (upload) {
+                            grants.setEndpoint(pkg, provider)
+                            grants.setTranscribePriority(pkg, priority)
+                            grants.set(pkg, "hosted", true)
+                        }
+                        back()
+                    }
+                    if (upload && saved != null) SecondaryButton(stringResource(R.string.speech_remove)) {
+                        grants.set(pkg, "hosted", false)
+                        grants.setEndpoint(pkg, null)
+                        back()
+                    }
                 }
             }
         }
@@ -1245,13 +1274,20 @@ object AppsDemo {
 
 /** The Store's filters: the Apps shelf's on fmc.tools (category, companion, sort), and what's on this watch. */
 data class StoreFilter(val category: AppCategory? = null, val companion: AppCompanion? = null,
-                       val show: Show = Show.ALL, val sort: Sort = Sort.NEWEST) {
+                       val show: Show = Show.ALL, val sort: Sort = Sort.DOWNLOADS) {
     enum class Show(val title: Int) { ALL(R.string.shelf_all), NOT_INSTALLED(R.string.show_not_installed), INSTALLED(R.string.installed), UPDATES(R.string.updates) }
-    enum class Sort(val title: Int) { NEWEST(R.string.sort_newest), UPDATED(R.string.sort_updated), DOWNLOADS(R.string.sort_most_downloaded), NAME(R.string.sort_name) }
+    enum class Sort(val title: Int) { NEWEST(R.string.sort_newest), UPDATED(R.string.sort_updated), DOWNLOADS(R.string.sort_popular), NAME(R.string.sort_name) }
 
-    fun apply(apps: List<WatchApp>): List<WatchApp> = apps.filter { a ->
+    companion object {
+        val Saver = androidx.compose.runtime.saveable.listSaver<StoreFilter, Int>(
+            { listOf(it.category?.ordinal ?: -1, it.companion?.ordinal ?: -1, it.show.ordinal, it.sort.ordinal) },
+            { StoreFilter(AppCategory.entries.getOrNull(it[0]), AppCompanion.entries.getOrNull(it[1]), Show.entries[it[2]], Sort.entries[it[3]]) })
+    }
+
+    /** With a search, the apps with it in the name come first. */
+    fun apply(apps: List<WatchApp>, query: String = ""): List<WatchApp> = apps.filter { a ->
         val l = StoreApps.listing(a.name)
-        (category == null || l?.catalog?.category == category) && (companion == null || l?.catalog?.companion == companion) &&
+        a.matches(query) && (category == null || l?.catalog?.category == category) && (companion == null || l?.catalog?.companion == companion) &&
             when (show) {
                 Show.ALL -> true
                 Show.NOT_INSTALLED -> a.slot == null
@@ -1265,6 +1301,7 @@ data class StoreFilter(val category: AppCategory? = null, val companion: AppComp
         Sort.DOWNLOADS -> compareByDescending { StoreApps.listing(it.name)?.downloads ?: 0 }
         Sort.NAME -> Comparator<WatchApp> { _, _ -> 0 }
     }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+        .let { l -> if (query.isBlank()) l else l.sortedByDescending { it.title.contains(query.trim(), ignoreCase = true) } }
 }
 
 /** The shelf's names on fmc.tools. */

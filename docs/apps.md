@@ -17,6 +17,10 @@ Android, under `android/app/src/main/java/tools/fmc/companion/`:
 | `wire/Rpc.kt` | The RPC itself: parses a watch app's request, encodes the reply and the error codes. Pure Kotlin except `answer`, which checks the grant and runs the service |
 | `RpcService.kt` | Foreground service that keeps the link and answers requests one at a time, in order |
 | `Services.kt` | The services: calendar, location, weather, notifications, http |
+| `wire/Audio.kt` | Validates speech requests and assembles recording blocks |
+| `SpeechService.kt`, `SpeechProvider.kt` | Runs transcription and applies the provider order for each app |
+| `DeviceSpeech.kt`, `WhisperSpeech.kt` | On-device recognition and optional Whisper-compatible uploads |
+| `Documents.kt` | Lists and updates files in the folder chosen for each app |
 | `Grants.kt` | What the user allowed per app, and the "app wants X" notification |
 | `Apps.kt` | The Apps tab, an app's page, store names and icons |
 | `wire/WeatherCard.kt` | Weather's widget card from the weather records, and when a session sends it |
@@ -25,6 +29,15 @@ Android, under `android/app/src/main/java/tools/fmc/companion/`:
 
 iOS has the same split: `ios/WireKit` for the wire format, `ios/App/RPCListener.swift`, `PhoneServices.swift`,
 `Permissions.swift` and `Apps.swift`.
+
+Speech and documents have independent grants. The user can enable speech while keeping uploads off,
+or allow a notes app to use a folder without enabling speech. In Speech settings, turning on cloud
+transcription reveals provider order, endpoint, model and API key. Saving with uploads off keeps the
+provider configuration on the phone. Remove the provider to erase the saved configuration.
+
+A watch app sends audio and requests results by operation ID. It never selects a provider or supplies
+credentials. A new recording or cancellation invalidates earlier work. Document requests use opaque
+file IDs and revisions, so clients can detect a changed file before overwriting it.
 
 To build your own companion, take the transport (`Session`, `Frame`, `BleLink`) as it is. Then write your own `Rpc`
 and services, and check them against `ios/WireKit/Tests/WireKitTests/rpc-vectors.json`. New methods go into
@@ -45,13 +58,16 @@ with a made-up watch and the real store; states in `AppsDemo` (none, stock, empt
 
 ## The Store
 
-The Store segment is laid out as the App Store's Apps page (`ios/App/Store.swift`, `android/.../Store.kt`): updates
-for the watch's apps on top, a carousel of the most downloaded (those with screenshots first), shelves of three rows a
-column (New, Popular, Games, Works with FMC Companion) with See All, and a tile a category. A search replaces it with
-the apps it finds. See All and a tile open `list:<kind>` (new, popular, updates, `category:<id>`, `companion:<id>`):
-every app of that kind, with the filters as chips, each a menu with its value: Sort (newest, recently updated, most
-downloaded, name), Category, Show (all, not installed, installed, with an update) and Companion (standalone, FMC
-Companion, its own companion app). Newest goes by the record's `created`, as the shelf on fmc.tools does.
+The Store segment (`ios/App/Store.swift`, `android/.../Store.kt`) is one list of every app for this watch, most
+downloaded first, narrowed in place. On top are the category chips with how many apps each has, the biggest first; All
+clears every filter. The menu next to the list's title sorts (newest, recently updated, popular, name) and narrows by Show
+(all, not installed, installed, with an update) and Companion (standalone, FMC Companion, its own companion app). Until
+something is picked or searched for, updates for the watch's apps and a shelf of new ones sit above the list. Newest goes
+by the record's `created`, as the shelf on fmc.tools does.
+
+The search field is always in sight. Every word has to be in the app's name, summary, author or category; apps with the
+search in their name come first, and the chips then count the matches. A listing is found by package slug, then by name:
+figOS and the App Loader both have a Calendar, so a figOS app never takes a name another app has (`StoreApps`).
 
 The store's records carry no category, so the site works it out (fmc_frontend `store/lib/app-catalog.ts`,
 `resolveCatalog`): a "Category: …" or "Companion: …" line in the description, else its table of the shelf's apps, else
