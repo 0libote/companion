@@ -21,10 +21,26 @@ import tools.fmc.companion.wire.RefreshJob
 // header. SharedPreferences "grants": "g|pkg|cap" = allowed, "p|pkg|cap" = asked at (ms, pending until answered),
 // "show|pkg" = text on the watch. The headers the user set per (pkg, host) are secrets: SecureStore "h|pkg|host".
 
+enum class TranscribePriority { SYSTEM_FIRST, HOSTED_FIRST }
+
 class Grants(context: Context) {
     val prefs = context.getSharedPreferences("grants", Context.MODE_PRIVATE)!!
     private val secure = SecureStore(context)
     private val jobs = Jobs(context)
+
+    init {
+        // Retire the vendor-specific permission without transferring consent to any endpoint.
+        if (!prefs.getBoolean("speech_grants_v2", false)) {
+            val change = prefs.edit()
+            for ((pkg, cap) in parts("g|") + parts("p|")) {
+                if (cap == "groq") {
+                    change.remove("g|$pkg|$cap").remove("p|$pkg|$cap")
+                    secure["g|$pkg"] = null
+                }
+            }
+            change.putBoolean("speech_grants_v2", true).apply()
+        }
+    }
 
     private fun parts(prefix: String) = prefs.all.keys.filter { it.startsWith(prefix) }
         .map { it.removePrefix(prefix).split("|", limit = 2) }.filter { it.size == 2 }.map { it[0] to it[1] }
@@ -42,16 +58,18 @@ class Grants(context: Context) {
 
     fun pendingCount(pkg: String) = caps(pkg).count { isPending(pkg, it) }
 
-    /** Forgets every answer, the headers, the sign-ins and the cookies: the next calls ask again. */
+    /** Forgets every answer, the headers, the sign-ins, the Hosted key and the cookies: the next calls ask again. */
     fun reset(pkg: String) {
         caps(pkg).filter { it.startsWith("http:") }.map { it.removePrefix("http:") }.forEach {
             secure["h|$pkg|$it"] = null
             secure["o|$pkg|$it"] = null // Logins
         }
+        secure["g|$pkg"] = null
+        secure["speech|$pkg"] = null
         Cookies.clear(pkg)
         jobs.clear(pkg)
         val e = prefs.edit()
-        prefs.all.keys.filter { it.startsWith("g|$pkg|") || it.startsWith("p|$pkg|") || it == "show|$pkg" }.forEach { e.remove(it) }
+        prefs.all.keys.filter { it.startsWith("g|$pkg|") || it.startsWith("p|$pkg|") || it == "show|$pkg" || it == "transcribe_priority|$pkg" }.forEach { e.remove(it) }
         e.apply()
     }
 
@@ -89,8 +107,28 @@ class Grants(context: Context) {
             prefs.edit().putLong("p|$pkg|http:$host", System.currentTimeMillis()).apply()
     }
 
+    internal fun endpoint(pkg: String): SpeechEndpoint? {
+        val fields = secure["speech|$pkg"]?.split('\n') ?: return null
+        if (fields.size != 3) return null
+        return SpeechEndpoint(fields[0], fields[1], fields[2]).takeIf { it.valid() }
+    }
+
+    internal fun setEndpoint(pkg: String, value: SpeechEndpoint?) {
+        require(value == null || value.valid())
+        secure["speech|$pkg"] = value?.run { listOf(url, model, token).joinToString("\n") }
+        secure["g|$pkg"] = null
+    }
+
     fun showText(pkg: String) = prefs.getBoolean("show|$pkg", false)
     fun setShowText(pkg: String, on: Boolean) = prefs.edit().putBoolean("show|$pkg", on).apply()
+
+    fun transcribePriority(pkg: String): TranscribePriority =
+        if (prefs.getString("transcribe_priority|$pkg", null) == TranscribePriority.HOSTED_FIRST.name)
+            TranscribePriority.HOSTED_FIRST
+        else TranscribePriority.SYSTEM_FIRST
+
+    fun setTranscribePriority(pkg: String, priority: TranscribePriority) =
+        prefs.edit().putString("transcribe_priority|$pkg", priority.name).apply()
 }
 
 /** The ask notification's title: "‹package› wants ‹cap›". */
@@ -102,6 +140,9 @@ fun askTitle(context: Context, pkg: String, cap: String, write: Boolean) = when 
     cap == "notifications" -> context.getString(R.string.ask_notifications, pkg)
     cap == "notify" -> context.getString(R.string.ask_notify, pkg)
     cap == "media" -> context.getString(R.string.ask_media, pkg)
+    cap == "transcription" -> context.getString(R.string.ask_transcription, pkg)
+    cap == "hosted" -> context.getString(R.string.ask_hosted, pkg)
+    cap == "documents" -> context.getString(R.string.ask_documents, pkg)
     else -> context.getString(R.string.ask_http, pkg, cap.removePrefix("http:"))
 }
 
@@ -110,6 +151,7 @@ fun osPermission(cap: String) = when (cap) {
     "calendar" -> Manifest.permission.READ_CALENDAR
     "location", "weather" -> Manifest.permission.ACCESS_COARSE_LOCATION
     "notify" -> Manifest.permission.POST_NOTIFICATIONS
+    "transcription" -> Manifest.permission.RECORD_AUDIO
     else -> null
 }
 

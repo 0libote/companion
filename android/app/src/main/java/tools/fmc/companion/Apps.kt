@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -82,6 +84,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -666,6 +669,8 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
     if (value.startsWith("settings:")) return value.removePrefix("settings:").let {
         SettingsPageScreen(it, StoreApps.settingsPages[it].orEmpty(), back)
     }
+    // Per-app transcription settings live outside the store routes.
+    if (value.startsWith("hostedkey:")) return SpeechSettingsScreen(value.removePrefix("hostedkey:"), back)
     // "store:<name>" from All: the store page; a bare name: the app's settings (permissions, Update, Delete)
     val store = value.startsWith("store:")
     val name = value.removePrefix("store:")
@@ -683,7 +688,8 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
     InstallErrorDialog(model)
     val app = WatchApp.all(model.listedLoader, grants).firstOrNull { it.name == name } ?: WatchApp(name)
     val listing = StoreApps.listing(name)
-    val caps = grants.caps(name)
+    val requested = grants.caps(name)
+    val caps = requested.filterNot { it == "hosted" }
     val allowed = grants.of(name)
     val offInOs = caps.filter { allowed[it] == true && !osAllows(context, it) }
     Column {
@@ -797,6 +803,7 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
                     }
                 }
             }
+            if ("documents" in caps) item { Section { DocumentFolderSection(name) } }
             if (caps.isEmpty()) item {
                 Section { Text(stringResource(R.string.asked_nothing, app.title), color = Fmc.secondary) }
             } else {
@@ -832,15 +839,32 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
                                     Text("  ›", color = Fmc.secondary)
                                 }
                             }
-                        }
-                        HorizontalDivider()
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            IconTile(Icons.Default.Email, Color(0xFF757575))
-                            Column(Modifier.weight(1f)) {
-                                Text(stringResource(R.string.show_text))
-                                Text(stringResource(R.string.show_text_detail), style = MaterialTheme.typography.bodyMedium, color = Fmc.secondary)
+                            if (cap == "transcription" && allowed[cap] == true) {
+                                val active = allowed["hosted"] == true && grants.endpoint(name) != null
+                                val status = when {
+                                    !active -> R.string.speech_offline
+                                    grants.transcribePriority(name) == TranscribePriority.HOSTED_FIRST -> R.string.transcribe_hosted_first
+                                    else -> R.string.transcribe_system_first
+                                }
+                                Row(Modifier.fillMaxWidth().clickable { open("hostedkey:$name") }
+                                    .padding(start = 50.dp).heightIn(min = 48.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Text(stringResource(R.string.hosted_key), Modifier.weight(1f))
+                                    Text(stringResource(status), color = Fmc.secondary)
+                                    Text("  ›", color = Fmc.secondary)
+                                }
                             }
-                            Switch(grants.showText(name), { grants.setShowText(name, it) })
+                        }
+                        if ("calendar" in caps || "notifications" in caps) {
+                            HorizontalDivider()
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                IconTile(Icons.Default.Email, Color(0xFF757575))
+                                Column(Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.show_text))
+                                    Text(stringResource(R.string.show_text_detail), style = MaterialTheme.typography.bodyMedium, color = Fmc.secondary)
+                                }
+                                Switch(grants.showText(name), { grants.setShowText(name, it) })
+                            }
                         }
                         if (offInOs.isNotEmpty()) {
                             HorizontalDivider()
@@ -896,6 +920,9 @@ fun capTitle(cap: String) = when (cap) {
     "notifications" -> str(R.string.cap_notifications)
     "notify" -> str(R.string.cap_notify)
     "media" -> str(R.string.cap_media)
+    "transcription" -> str(R.string.cap_transcription)
+    "hosted" -> str(R.string.cap_hosted)
+    "documents" -> str(R.string.cap_documents)
     else -> cap.removePrefix("http:")
 }
 
@@ -907,6 +934,8 @@ private fun CapTile(cap: String) = when (cap) {
     "notifications" -> IconTile(Icons.Default.Notifications, Color(0xFFE53935))
     "notify" -> IconTile(Icons.Default.Notifications, Color(0xFFFB8C00))
     "media" -> IconTile(Icons.Default.PlayArrow, Color(0xFFD81B60))
+    "transcription", "hosted" -> IconTile(Icons.Default.Call, Color(0xFF8E24AA))
+    "documents" -> IconTile(Icons.Default.Edit, Color(0xFF546E7A))
     else -> IconTile(painterResource(R.drawable.ic_public), Color(0xFF757575))
 }
 
@@ -1098,6 +1127,82 @@ private fun ColumnScope.InfoStrip(app: WatchApp, listing: StoreApps.Listing) {
         }
     }
     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+}
+
+/** The Hosted API key and transcription priority of audio.transcribe: encrypted on the phone, never sent to the watch. */
+@Composable
+fun SpeechSettingsScreen(pkg: String, back: () -> Unit) {
+    val context = LocalContext.current
+    val grants = remember { Grants(context) }
+    val saved = remember(pkg) { grants.endpoint(pkg) }
+    var url by remember { mutableStateOf(saved?.url.orEmpty()) }
+    var model by remember { mutableStateOf(saved?.model.orEmpty()) }
+    var key by remember { mutableStateOf(saved?.token.orEmpty()) }
+    var priority by remember { mutableStateOf(grants.transcribePriority(pkg)) }
+    var upload by remember { mutableStateOf(saved != null && grants.of(pkg)["hosted"] == true) }
+    val provider = SpeechEndpoint(url.trim(), model.trim(), key.trim())
+    Column {
+        Bar(stringResource(R.string.hosted_key), back)
+        LazyColumn {
+            item {
+                Section(footer = stringResource(R.string.transcribe_on_device_hint)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.cap_hosted), Modifier.weight(1f))
+                        Switch(upload, { upload = it })
+                    }
+                }
+            }
+            if (upload) item {
+                Section(stringResource(R.string.transcribe_priority), footer = stringResource(R.string.transcribe_priority_footer)) {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        listOf(
+                            TranscribePriority.SYSTEM_FIRST to R.string.transcribe_system_first,
+                            TranscribePriority.HOSTED_FIRST to R.string.transcribe_hosted_first,
+                        ).forEachIndexed { i, (option, labelId) ->
+                            SegmentedButton(
+                                selected = priority == option,
+                                onClick = {
+                                    priority = option
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(i, 2),
+                            ) {
+                                Text(stringResource(labelId))
+                            }
+                        }
+                    }
+                }
+            }
+            if (upload) item {
+                Section(stringResource(R.string.speech_api), footer = stringResource(R.string.hosted_key_footer, pkg)) {
+                    androidx.compose.material3.OutlinedTextField(url, { url = it; key = "" },
+                        Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.speech_url)) }, singleLine = true)
+                    androidx.compose.material3.OutlinedTextField(model, { model = it },
+                        Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.speech_model)) }, singleLine = true)
+                    androidx.compose.material3.OutlinedTextField(key, { key = it },
+                        Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.hosted_key_label)) },
+                        singleLine = true, visualTransformation = PasswordVisualTransformation())
+                }
+            }
+            item {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PrimaryButton(stringResource(R.string.speech_save), enabled = !upload || provider.valid()) {
+                        grants.set(pkg, "hosted", false)
+                        if (upload) {
+                            grants.setEndpoint(pkg, provider)
+                            grants.setTranscribePriority(pkg, priority)
+                            grants.set(pkg, "hosted", true)
+                        }
+                        back()
+                    }
+                    if (upload && saved != null) SecondaryButton(stringResource(R.string.speech_remove)) {
+                        grants.set(pkg, "hosted", false)
+                        grants.setEndpoint(pkg, null)
+                        back()
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** Name/value pairs the app's requests to `host` carry (an API key, `Authorization: Bearer …`). Kept encrypted on the

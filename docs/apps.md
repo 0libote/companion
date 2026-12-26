@@ -17,6 +17,10 @@ Android, under `android/app/src/main/java/tools/fmc/companion/`:
 | `wire/Rpc.kt` | The RPC itself: parses a watch app's request, encodes the reply and the error codes. Pure Kotlin except `answer`, which checks the grant and runs the service |
 | `RpcService.kt` | Foreground service that keeps the link and answers requests one at a time, in order |
 | `Services.kt` | The services: calendar, location, weather, notifications, http |
+| `wire/Audio.kt` | Validates speech requests and assembles recording blocks |
+| `SpeechService.kt`, `SpeechProvider.kt` | Runs transcription and applies the provider order for each app |
+| `DeviceSpeech.kt`, `WhisperSpeech.kt` | On-device recognition and optional Whisper-compatible uploads |
+| `Documents.kt` | Lists and updates files in the folder chosen for each app |
 | `Grants.kt` | What the user allowed per app, and the "app wants X" notification |
 | `Apps.kt` | The Apps tab, an app's page, store names and icons |
 | `wire/WeatherCard.kt` | Weather's widget card from the weather records, and when a session sends it |
@@ -25,6 +29,15 @@ Android, under `android/app/src/main/java/tools/fmc/companion/`:
 
 iOS has the same split: `ios/WireKit` for the wire format, `ios/App/RPCListener.swift`, `PhoneServices.swift`,
 `Permissions.swift` and `Apps.swift`.
+
+Speech and documents have independent grants. The user can enable speech while keeping uploads off,
+or allow a notes app to use a folder without enabling speech. In Speech settings, turning on cloud
+transcription reveals provider order, endpoint, model and API key. Saving with uploads off keeps the
+provider configuration on the phone. Remove the provider to erase the saved configuration.
+
+A watch app sends audio and requests results by operation ID. It never selects a provider or supplies
+credentials. A new recording or cancellation invalidates earlier work. Document requests use opaque
+file IDs and revisions, so clients can detect a changed file before overwriting it.
 
 To build your own companion, take the transport (`Session`, `Frame`, `BleLink`) as it is. Then write your own `Rpc`
 and services, and check them against `ios/WireKit/Tests/WireKitTests/rpc-vectors.json`. New methods go into

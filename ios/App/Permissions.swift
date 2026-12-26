@@ -10,12 +10,34 @@ import WireKit
     static let shared = Permissions()
     private static let key = "rpc-permissions"
 
+    enum TranscriberOrder: String, Codable, CaseIterable, Sendable {
+        case systemFirst
+        case hostedFirst
+
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            self = Self(rawValue: value) ?? .systemFirst
+        }
+    }
+
     struct Store: Codable {
         /// package → cap → allowed
         var grants: [String: [String: Bool]] = [:]
         /// package → cap → last notified
         var asked: [String: [String: Date]] = [:]
         var showText: Set<String> = []
+        /// package → speech recognition priority order
+        var transcriberOrder: [String: TranscriberOrder] = [:]
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            grants = try c.decodeIfPresent([String: [String: Bool]].self, forKey: .grants) ?? [:]
+            asked = try c.decodeIfPresent([String: [String: Date]].self, forKey: .asked) ?? [:]
+            showText = try c.decodeIfPresent(Set<String>.self, forKey: .showText) ?? []
+            transcriberOrder = try c.decodeIfPresent([String: TranscriberOrder].self, forKey: .transcriberOrder) ?? [:]
+        }
     }
 
     private(set) var store: Store
@@ -25,6 +47,13 @@ import WireKit
     private init() {
         store = UserDefaults.standard.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Store.self, from: $0) }
             ?? Store()
+        // Legacy upload grants must never authorize a new endpoint.
+        for pkg in packages where caps(pkg).contains("groq") {
+            store.grants[pkg]?["groq"] = nil
+            store.asked[pkg]?["groq"] = nil
+            Keychain.set("g|\(pkg)", nil)
+            save()
+        }
     }
 
     private func save() {
@@ -54,17 +83,20 @@ import WireKit
 
     func pendingCount(_ package: String) -> Int { caps(package).filter { isPending(package, $0) }.count }
 
-    /// Forgets every answer, the headers, the sign-ins and the cookies: the next calls ask again.
+    /// Forgets every answer, the headers, the sign-ins, the Hosted key and the cookies: the next calls ask again.
     func reset(_ package: String) {
         for cap in caps(package) where cap.hasPrefix("http:") {
             setHeaders(package, String(cap.dropFirst(5)), [])
             Logins.shared.set(package, String(cap.dropFirst(5)), nil)
         }
+        setEndpoint(package, nil)
         PhoneServices.shared.clearCookies(package)
         Jobs.shared.clear(package)
+        Task { await Documents.shared.reset(package) }
         store.grants[package] = nil
         store.asked[package] = nil
         store.showText.remove(package)
+        store.transcriberOrder[package] = nil
         save()
     }
 
@@ -111,6 +143,41 @@ import WireKit
         save()
     }
 
+    struct SpeechEndpoint: Codable, Equatable {
+        let url: URL
+        let model: String
+        let token: String
+
+        var valid: Bool {
+            url.scheme == "https" && !(url.host ?? "").isEmpty && url.user == nil && url.password == nil &&
+            url.query == nil && url.fragment == nil && !model.isEmpty && !token.isEmpty &&
+            (model + token).rangeOfCharacter(from: .controlCharacters) == nil
+        }
+    }
+
+    func endpoint(_ package: String) -> SpeechEndpoint? {
+        guard let raw = Keychain.get("speech|\(package)"),
+              let value = try? JSONDecoder().decode(SpeechEndpoint.self, from: Data(raw.utf8)),
+              value.valid else { return nil }
+        return value
+    }
+
+    func setEndpoint(_ package: String, _ value: SpeechEndpoint?) {
+        guard value?.valid != false else { return }
+        let data = value.flatMap { try? JSONEncoder().encode($0) }
+        Keychain.set("speech|\(package)", data.map { String(decoding: $0, as: UTF8.self) })
+        Keychain.set("g|\(package)", nil)
+    }
+
+    func transcriberOrder(_ package: String) -> TranscriberOrder {
+        store.transcriberOrder[package] ?? .systemFirst
+    }
+
+    func setTranscriberOrder(_ package: String, _ order: TranscriberOrder) {
+        store.transcriberOrder[package] = order
+        save()
+    }
+
     func showText(_ package: String) -> Bool { store.showText.contains(package) }
 
     func setShowText(_ package: String, _ on: Bool) {
@@ -126,6 +193,9 @@ import WireKit
         case "weather": String(localized: "the weather where you are")
         case "notifications": String(localized: "your notifications")
         case "notify": String(localized: "to send you notifications")
+        case "transcription": String(localized: "to transcribe watch recordings on this phone")
+        case "hosted": String(localized: "to send your voice to your speech provider for transcription")
+        case "documents": String(localized: "to read and write files in a folder you choose")
         default: cap.hasPrefix("http:") ? String(localized: "the web: \(String(cap.dropFirst(5)))") : cap
         }
     }

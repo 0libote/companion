@@ -23,7 +23,7 @@ From cmf-watch-sdk (`docs/app-guide.md` §4, `docs/abi-1.4.md`):
 - **Anyone in BLE range can read K and with it every app message.** The SDK says not to send personal data. See
   "Personal data".
 - iOS: the companion runs in the background only while woken by BLE (`bluetooth-central`), about 10 s per wake.
-  Every method answers within 8 s. Whether a notify on the link Nothing X holds wakes the app at all is checked by the
+  Transcription runs asynchronously. Poll `result` with the operation ID returned by `start`. Whether a notify on the link Nothing X holds wakes the app at all is checked by the
   DEBUG Wake probe (`ios/App/WakeProbe.swift`) and not yet verified on hardware.
 
 ## Who is asking
@@ -61,6 +61,8 @@ Capabilities:
 | `notifications` | `notifications` | Android: notification listener access. iOS: none possible, the method answers `UNAVAILABLE` |
 | `media` | `media.now_playing`, `media.control` | Android: notification listener access (the same switch as `notifications`). iOS: none possible, the methods answer `UNAVAILABLE` |
 | `notify` | `notify` | iOS: notification authorization (a turned-off one drops it silently); Android: `POST_NOTIFICATIONS` |
+| `transcription` | `audio.transcribe` | System speech recognition on the phone |
+| `hosted` | Optional speech uploads | Phone-only endpoint, model and token per app |
 
 Flow:
 
@@ -101,7 +103,8 @@ Reply (phone → watch):
   `KSession.send` (it retries `FULL`/`PAUSED`), so the app drains `recv` in its loop.
 - Empty result or any error: one message, `index` 0, `total` 0, no record.
 - The phone handles one request at a time, in order of arrival, and keeps no state per request, except the parts of
-  a multi-part request (`http.request`, `storage.put`, `job.set`) not joined yet: one per package, whatever its method.
+  a multi-part request (`http.request`, `storage.put`, `job.set`) not joined yet: one per package, whatever its method,
+  and the open `audio.transcribe` stream with its last finished transcript: one per package.
 
 ### Settings changed
 
@@ -177,6 +180,7 @@ Characters the watch has no glyph for stay as they are (they draw as `?`).
 | `0x30` | `weather` | `weather` |
 | `0x40` | `http.get` | `http:<host>` |
 | `0x41` | `http.request` | `http:<host>` |
+| `0x42` | `audio.transcribe` | `transcription` |
 | `0x50` | `notifications` | `notifications` |
 | `0x51` | `notify` | `notify` |
 | `0x60` | `storage.get` | — |
@@ -193,7 +197,7 @@ Characters the watch has no glyph for stay as they are (they draw as `?`).
 Args: none. One record: the method ids this package may call now (granted and OS permission on), one byte each,
 without `0x01` itself; `0x40` and `0x41` when any host is granted; the methods without a cap of their own (`0x60`–`0x62`, `0x70`, `0x90`, `0x91`) always,
 after the others.
-A miniapp calls it at start to tell "allow on your phone" from an empty result.
+`0x42` is listed when `transcription` is granted. A miniapp calls it at start to tell "allow on your phone" from an empty result.
 
 ### `0x10 calendar.events`
 
@@ -349,6 +353,73 @@ watch, and the phone never logs them.
 - **Cookies.** A jar per (package, host): what the host sets comes back on the next request. In memory, so a login
   by cookie lasts while the companion runs. On iOS, cookies set on a redirect's own response are not kept.
 - Reset permissions and Delete from the Watch clear both.
+
+### `0x42 audio.transcribe`
+
+**Watch apps (Rust)**
+
+In the apps workspace, add `companion-rpc.workspace = true` under `[dependencies]`.
+Request `transcription` for speech. Document access is separate and only needed if the app saves files.
+Companion owns the cloud opt-in, provider order and credentials. Apps should never request `hosted` directly.
+
+1. Send `audio_start(id)`. Handle non-OK statuses before passing the parsed reply to `SpeechSession::from_start(id, reply)`.
+2. Send `session.chunk(seq, block)` for each encoded block in order, starting at zero. Cancel abandoned recordings with `session.cancel(id)`.
+3. Send `session.finish(id)` with a new request ID. For `SPEECH_PENDING`, poll `session.result(id)` with fresh IDs. Starting again discards the pending result.
+4. Handle `SPEECH_EMPTY` separately from errors. For `SPEECH_FINAL`, assemble the transcript records using `Transcript`.
+
+See the compiled `SpeechSession` example in `crates/companion-rpc` and the recording lifecycle in `apps/dictate/src/model.rs`.
+
+Speech to text on the phone: the app streams recorded audio, the phone transcribes it using the configured provider
+order (**system speech recognizer first, optional hosted fallback** by default; configurable per app in Companion) and
+answers the transcript.
+- **System provider** (`SpeechRecognizer` on Android, `SFSpeechRecognizer` on iOS): requires on-device support and OS
+  speech recognition permissions.
+- **Hosted speech** requires explicit upload permission and a saved HTTPS endpoint, model and bearer token for that app. Companion keeps these together in encrypted storage and refuses redirects. Changing the URL requires a new token entry. The watch cannot configure a destination.
+  The adapter accepts Whisper-compatible multipart APIs returning plain text.
+  Configure one full HTTPS transcription URL per app without embedded credentials, query or fragment.
+  A different authentication scheme, upload format or response schema needs a new Companion adapter.
+  Keep provider selection, request encoding and response parsing on the phone. Watch apps use the same
+  start, chunk, finish, result and cancel operations for every provider.
+  Without a configured and permitted adapter the only provider is system speech.
+- **Developer log (`rpc.log`)**: records only `<package> audio.transcribe [<system|hosted>] → <STATUS>` without audio,
+  transcripts, or keys.
+
+Grant `transcription` per app. The system provider runs locally. If the device or language lacks a local recognizer, the phone can only use hosted speech with a separate per-app upload grant and a configured key. No provider selection or key travels over the watch protocol.
+
+A stream is one `start`, many `chunk`s and an async `finish`/`result` (or `cancel`), all using `audio.rs` framing:
+
+| Step | Args | Answer |
+|---|---|---|
+| start | `00 01` | `OK`, one opaque 16-byte operation ID (`op`); the stream is open. A new start cancels previous work and drops an open stream and cached result |
+| chunk | `01 seq:u16 block` | nothing; see below |
+| finish | `02 op:16` | Record 0 is `SPEECH_PENDING` (`0`), `SPEECH_FINAL` (`1`) + transcript records, or `SPEECH_EMPTY` (`2`) |
+| cancel | `03 op:16` | `OK`, no records; cancels active recognition or upload and drops the open stream and cached result |
+| result | `04 op:16` | Poll for an in-flight `finish`: `SPEECH_PENDING`, `SPEECH_FINAL` + transcript records, or `SPEECH_EMPTY` |
+
+Unknown steps are `BAD_REQUEST`. A chunk is taken only for an open stream with the start request ID.
+
+`format` is 1: IMA ADPCM as in cmf-watch-sdk `adpcm.rs` (`encode_block`), 8 kHz mono. Each `block` is one
+self-contained ADPCM block — `predictor:i16` LE, `index:u8` 0–88, then 4-bit codes, low nibble first — of 4 to 120
+bytes (3 + n, so 2n samples). A chunk's args are at most 123 bytes, so `block` is at most 120 bytes: 234 samples,
+29.25 ms (`audio.adpcm` vectors). At 34 chunks a second a minute of speech is about 2400 chunks, 250 KB.
+
+The blocks are decoded and made into mono 8 kHz PCM16 WAV in memory. Audio is never retained in storage or logged.
+Cancellation stops pending work but cannot recall audio already uploaded. The phone reuses the pending or cached result for a repeated `finish`; `cancel`, a new `start` or the phone process ending drops
+them.
+
+- **chunk**: no reply, also when the watch's outbox drops one. `seq` counts the blocks the app sent; gaps are allowed
+  (each block carries its own state, so a lost one costs only its 29 ms). A chunk with a block under 4 or over 120
+  bytes, or an `index` over 88, is `BAD_REQUEST` and drops the open stream. A chunk whose `id` is not the open
+  stream's is ignored. A stream is at most 60 s (480000 samples): a chunk that would pass that is `TOO_LARGE` and
+  drops the open stream.
+- **finish / result**: decodes the open stream (at least 8000 samples, 1 s; fewer is `BAD_REQUEST` and drops it) and
+  runs transcription using the provider order configured on the phone. The hosted adapter POSTs
+  a multipart WAV file, the selected model, response_format=text and temperature=0
+  with bearer authentication to the configured URL. Transcripts are trimmed and answered after record 0 (SPEECH_FINAL) as records of
+  1–121 UTF-8 bytes cut on code points, at most 24 records (2904 bytes; the rest is dropped); empty is `OK` with
+  `SPEECH_EMPTY` (`audio.transcript` vectors). `401`/`403` is `DENIED`; `413` `TOO_LARGE`; `429`, another status, no
+  network or timeout is `UNAVAILABLE`. After the permitted providers have failed, the final error is terminal for that operation. Start a new recording to retry. On success the open stream is dropped and the transcript cached per package and `op` for `result`
+  polling.
 
 ### `0x60 storage.get`, `0x61 storage.put`, `0x62 storage.delete`
 
@@ -555,6 +626,42 @@ client, so anyone in range can read them off the air.
   turns them on, with a line saying others nearby could read them.
 - Location: only 0.1° and the locality, and only after the user allowed `location` for that package, with the same
   line on the permission screen.
+- Audio and transcripts (`audio.transcribe`): the app's recorded speech goes over the channel to the companion, which
+  transcribes it using the phone's speech recognizer by default or a hosted service when configured and permitted. The
+  transcript travels back over the same channel, and any saved notes are stored via generic `documents.*` in the
+  user-chosen folder. Developer logs contain RPC status and provider tag (`[system]` or `[hosted]`) only.
+  Before public release, resolve whether this Bluetooth link is acceptable for recorded speech and transcripts, and
+  verify locked-screen recording, the advertised maximum hold, and folder recovery on a real Watch Pro 2 paired with
+  both Android and iOS.
 - Never sent: event locations, attendees, notes; notification senders' details beyond the text; precise coordinates.
 
 A real fix needs a key the watch and phone share that does not leave over the air; out of scope here.
+
+
+### `0xA0–0xA5` `documents.*` (scoped folder documents)
+
+Operations `0xA0` (`documents.list`), `0xA1` (`documents.read`), `0xA2` (`documents.create`),
+`0xA3` (`documents.write`), `0xA4` (`documents.append`), and `0xA5` (`documents.delete`)
+are gated on the `documents` grant and a user-selected folder per package.
+Only direct-child `.md`, `.markdown`, or `.txt` files with valid UTF-8 content up to 64 KiB are visible.
+Opaque 16-byte document IDs are bound by the companion to backend files; watch requests never supply file paths.
+
+- `0xA0 documents.list`: `[offset:u32le, snapshot:u32le]`. `snapshot == 0` scans the folder and
+  returns `[total:u32le, snapshot:u32le]` followed by up to 15 entry records
+  `[id:16, rev:u32le, name_len:u8, name, preview_len:u8, preview]`. Non-zero `snapshot`
+  pages an existing snapshot (or returns `CONFLICT` if invalidated).
+- `0xA1 documents.read`: `[id:16, byte_offset:u32le]`. Record 0 is
+  `[more:u8, actual_offset:u32le, rev:u32le]`; subsequent records contain up to 2400 bytes
+  of UTF-8 text in chunks of at most 120 bytes aligned to UTF-8 code-point boundaries.
+- `0xA2 documents.create`: `[op:16, name_len:u8, name]`. Idempotent on `op`; returns
+  `[pending:u8, id:16, rev:u32le, name_len:u8, name]`.
+- `0xA3 documents.write` / `0xA4 documents.append`: multi-part `[op:16, id:16, expected_rev:u32le, content]`.
+  Revision-checked (`CONFLICT` on mismatch), journaled for idempotent retries on `op`.
+- `0xA5 documents.delete`: `[op:16, id:16, expected_rev:u32le]`. Revision-checked and idempotent on `op`.
+  Failure retains the visible note and offers retry. Recovery metadata records a
+  tombstone before deletion so export retries cannot resurrect deleted notes.
+
+Missing/revoked folders, removed files, invalid text and provider errors return
+`UNAVAILABLE`; malformed arguments return `BAD_REQUEST`. Old companions reject
+these operations. Text windows use the same indexed reply framing and pacing as
+transcripts, but are independent of the recording session.

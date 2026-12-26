@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Notification
 import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
@@ -15,13 +16,15 @@ import android.provider.CalendarContract.Events
 import android.provider.CalendarContract.Instances
 import android.service.notification.NotificationListenerService
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import tools.fmc.companion.wire.Event
@@ -60,7 +63,7 @@ import tools.fmc.companion.wire.WEATHER_UNIT_KEY
 @SuppressLint("MissingPermission") // osAllows checked by the dispatcher
 class PhoneServices(private val context: Context, private val grants: Grants) : Phone {
     override fun grants(pkg: String) = grants.of(pkg)
-    override fun osAllows(cap: String) = osAllows(context, cap)
+    override fun osAllows(cap: String) = if (cap == "hosted") true else osAllows(context, cap)
     override fun ask(pkg: String, cap: String, write: Boolean) {
         if (grants.markAsked(pkg, cap)) notifyAsk(context, pkg, cap, write)
     }
@@ -90,6 +93,7 @@ class PhoneServices(private val context: Context, private val grants: Grants) : 
                     ?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0
                 listOf(batteryRecord(level, plugged != 0))
             }
+            in Method.DOC_LIST..Method.DOC_DELETE -> documents(pkg, method, args)
             else -> throw RpcError(RpcStatus.BAD_REQUEST)
         }
     }
@@ -129,6 +133,13 @@ class PhoneServices(private val context: Context, private val grants: Grants) : 
             else -> t.skipToPrevious()
         }
     }
+
+    override suspend fun documents(pkg: String, method: Int, args: ByteArray): List<ByteArray> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { documentStore.documents(pkg, method, args) }
+
+    private val speech = SpeechService(context, grants)
+
+    override suspend fun transcribe(pkg: String, wav: ByteArray) = speech.transcribe(pkg, wav)
 
     /** With the user's headers for (pkg, host) and its cookie jar; neither goes to the watch or the log. */
     private suspend fun http(pkg: String, c: HttpCall): List<ByteArray> =

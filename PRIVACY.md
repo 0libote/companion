@@ -1,6 +1,6 @@
 # FMC Companion privacy policy
 
-Last updated: November 19, 2026
+Last updated: December 26, 2026
 
 FMC Companion (iOS and Android) installs watch faces, firmware and apps on the CMF Watch Pro 2 and passes data
 between the phone and the apps on the watch. It has no ads and no tracking, and it doesn't sell or share your data.
@@ -31,6 +31,8 @@ It counts anonymous usage events (see below).
 - **What plays (Android).** When you allow a watch app to use media, the title, artist and player of what plays on
   the phone go to the watch, and the watch can play, pause and skip.
 - **Notifications (Android).** When you allow a watch app to use notifications, their text is sent only to the watch.
+- **Voice transcription (on-device default).** By default, FMC Companion transcribes watch-recorded speech using your phone's built-in speech recognizer (Android `SpeechRecognizer` / Apple `SFSpeechRecognizer`). Recorded audio is processed in memory (or a short-lived temporary file on iOS deleted immediately after recognition), is not retained by Companion, and is never logged. The resulting transcript is sent to the watch over Bluetooth.
+- **Documents folder.** When you allow a watch app to use a documents folder and choose a folder on your phone, that app can list, read, create, edit, and delete existing and new supported text files (`.md`, `.markdown`, `.txt`) in that folder. Files and transcripts saved there remain in your folder until you or the app deletes them.
 
 ## What leaves the phone
 
@@ -44,6 +46,7 @@ It counts anonymous usage events (see below).
   you allowed for it (GET, POST, PUT, PATCH, DELETE). The request carries what the watch app put in it, the headers
   you set for that app and host, and the cookies that host set earlier. The host's answer goes to the watch.
 - **Updates (Android).** The app checks GitHub for a newer release.
+- **Optional hosted speech.** Only apps with upload permission and a configured provider can send recordings to your chosen service. Depending on your settings, this can happen when offline speech fails. Companion sends the recording and token to the configured HTTPS endpoint. The provider’s retention policy applies. Settings are encrypted on the phone and the token never goes to the watch.
 
 ## Anonymous usage statistics
 

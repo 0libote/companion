@@ -372,8 +372,10 @@ struct AppsTab: View {
                 .navigationDestination(for: String.self) { value in
                     // "store:<name>" from All: the store page; a bare name: the app's settings
                     // "headers:<name>|<host>": the headers its requests to that host carry
+                    // "hostedkey:<name>": speech settings for audio.transcribe
                     if value == "firmware" { FirmwareView() }
                     else if value.hasPrefix("store:") { AppView(name: String(value.dropFirst(6)), store: true) }
+                    else if value.hasPrefix("hostedkey:") { SpeechSettingsView(package: String(value.dropFirst("hostedkey:".count))) }
                     else if value.hasPrefix("headers:") {
                         let p = value.dropFirst(8).split(separator: "|", maxSplits: 1).map(String.init)
                         HeadersView(package: p[0], host: p.count > 1 ? p[1] : "")
@@ -926,7 +928,8 @@ struct AppView: View {
 
     var body: some View {
         let app = WatchApp.all(watch.listedLoader, perms).first { $0.name == name } ?? WatchApp(name: name, header: nil, slot: nil)
-        let caps = perms.caps(name)
+        let requested = perms.caps(name)
+        let caps = requested.filter { $0 != "hosted" }
         let listing = StoreApps.shared.listing(name)
         List {
             if store, let listing { storeSections(app, listing) } else { settingsSections(app, caps, listing) }
@@ -1114,13 +1117,27 @@ struct AppView: View {
                                 .padding(.leading, 41)
                             }
                         }
+                        if cap == "transcription" && perms.grants(name)[cap] == true {
+                            NavigationLink(value: "hostedkey:\(name)") {
+                                LabeledContent("Speech settings") {
+                                    if perms.grants(name)["hosted"] == true && perms.endpoint(name) != nil {
+                                        Text(perms.transcriberOrder(name) == .hostedFirst ? "Cloud first" : "Phone first")
+                                    } else {
+                                        Text("Offline only")
+                                    }
+                                }
+                                .padding(.leading, 41)
+                            }
+                        }
                     }
-                    Toggle(isOn: Binding(get: { perms.showText(name) }, set: { perms.setShowText(name, $0) })) {
-                        HStack(spacing: 12) {
-                            SettingsIcon(symbol: "text.bubble.fill", color: .gray)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Show text on the watch")
-                                Text("Calendar titles and notification text").font(.footnote).foregroundStyle(.secondary)
+                    if caps.contains("calendar") || caps.contains("notifications") {
+                        Toggle(isOn: Binding(get: { perms.showText(name) }, set: { perms.setShowText(name, $0) })) {
+                            HStack(spacing: 12) {
+                                SettingsIcon(symbol: "text.bubble.fill", color: .gray)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Show text on the watch")
+                                    Text("Calendar titles and notification text").font(.footnote).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
@@ -1137,6 +1154,9 @@ struct AppView: View {
                 } footer: {
                     Text("\(app.title) asks again the next time it needs something.")
                 }
+            }
+            if caps.contains("documents") {
+                Section { DocumentFolderSection(package: name) }
             }
             if let h = app.header, let slot = app.slot {
                 Section("Information") {
@@ -1170,6 +1190,9 @@ struct AppView: View {
         case "weather": String(localized: "Weather")
         case "notifications": String(localized: "Notifications")
         case "notify": String(localized: "Send Notifications")
+        case "transcription": String(localized: "Speech transcription")
+        case "hosted": String(localized: "Allow audio uploads to your speech provider")
+        case "documents": String(localized: "Documents folder")
         default: cap.hasPrefix("http:") ? String(cap.dropFirst(5)) : cap
         }
     }
@@ -1182,6 +1205,8 @@ struct AppView: View {
         case "weather": "cloud.sun.fill"
         case "notifications": "bell.badge.fill"
         case "notify": "app.badge.fill"
+        case "transcription", "hosted": "waveform"
+        case "documents": "folder.fill"
         default: "globe"
         }
     }
@@ -1192,6 +1217,8 @@ struct AppView: View {
         case "notify": .orange
         case "location", "reminders": .blue
         case "weather": .cyan
+        case "transcription", "hosted": .purple
+        case "documents": .teal
         default: .gray
         }
     }
@@ -1311,6 +1338,88 @@ struct SettingField: View {
             problem = nil
         } catch {
             problem = String(localized: "Not saved: the app's storage on this phone is full.")
+        }
+    }
+}
+
+struct SpeechSettingsView: View {
+    let package: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var url = ""
+    @State private var model = ""
+    @State private var key = ""
+
+    private var provider: Permissions.SpeechEndpoint? {
+        guard let endpoint = URL(string: url) else { return nil }
+        let value = Permissions.SpeechEndpoint(url: endpoint, model: model, token: key)
+        return value.valid ? value : nil
+    }
+
+    @State private var upload = false
+    @State private var priority: Permissions.TranscriberOrder = .systemFirst
+    @State private var loaded = false
+
+    var body: some View {
+        let permissions = Permissions.shared
+        List {
+            Section {
+                Toggle("Allow cloud transcription", isOn: $upload)
+            } footer: {
+                Text("Offline speech uses the language installed on this phone.")
+            }
+            if upload {
+                Section {
+                    Picker("Try first", selection: $priority) {
+                        Text("Phone").tag(Permissions.TranscriberOrder.systemFirst)
+                        Text("Cloud").tag(Permissions.TranscriberOrder.hostedFirst)
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("Transcription order")
+                } footer: {
+                    Text("If the first service fails, the other will try.")
+                }
+                Section {
+                    TextField("HTTPS transcription endpoint", text: Binding(
+                        get: { url }, set: { url = $0; key = "" }
+                    )).keyboardType(.URL)
+                    TextField("Model", text: $model)
+                    SecureField("API key", text: $key)
+                } header: {
+                    Text("Whisper-compatible API")
+                } footer: {
+                    Text("Your provider receives recordings from \(package). The API key stays in Keychain.")
+                }
+            }
+            Button("Save settings") {
+                permissions.set(package, "hosted", false)
+                if upload, let provider {
+                    permissions.setEndpoint(package, provider)
+                    permissions.setTranscriberOrder(package, priority)
+                    permissions.set(package, "hosted", true)
+                }
+                dismiss()
+            }.disabled(upload && provider == nil)
+            if upload && permissions.endpoint(package) != nil {
+                Button("Remove provider", role: .destructive) {
+                    permissions.set(package, "hosted", false)
+                    permissions.setEndpoint(package, nil)
+                    dismiss()
+                }
+            }
+        }
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .navigationTitle("Speech settings")
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            guard let saved = permissions.endpoint(package) else { return }
+            url = saved.url.absoluteString
+            model = saved.model
+            key = saved.token
+            priority = permissions.transcriberOrder(package)
+            upload = permissions.grants(package)["hosted"] == true
         }
     }
 }
