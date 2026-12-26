@@ -356,6 +356,19 @@ watch, and the phone never logs them.
 
 ### `0x42 audio.transcribe`
 
+**Watch apps (Rust)**
+
+In the apps workspace, add `companion-rpc.workspace = true` under `[dependencies]`.
+Request `transcription` for speech. Document access is separate and only needed if the app saves files.
+Companion owns the cloud opt-in, provider order and credentials. Apps should never request `hosted` directly.
+
+1. Send `audio_start(id)`. Handle non-OK statuses before passing the parsed reply to `SpeechSession::from_start(id, reply)`.
+2. Send `session.chunk(seq, block)` for each encoded block in order, starting at zero. Cancel abandoned recordings with `session.cancel(id)`.
+3. Send `session.finish(id)` with a new request ID. For `SPEECH_PENDING`, poll `session.result(id)` with fresh IDs. Starting again discards the pending result.
+4. Handle `SPEECH_EMPTY` separately from errors. For `SPEECH_FINAL`, assemble the transcript records using `Transcript`.
+
+See the compiled `SpeechSession` example in `crates/companion-rpc` and the recording lifecycle in `apps/dictate/src/model.rs`.
+
 Speech to text on the phone: the app streams recorded audio, the phone transcribes it using the configured provider
 order (**system speech recognizer first, optional hosted fallback** by default; configurable per app in Companion) and
 answers the transcript.

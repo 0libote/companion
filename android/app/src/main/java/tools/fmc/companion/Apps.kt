@@ -1195,7 +1195,7 @@ fun SpeechSettingsScreen(pkg: String, back: () -> Unit) {
                         }
                         back()
                     }
-                    if (saved != null) SecondaryButton(stringResource(R.string.speech_remove)) {
+                    if (upload && saved != null) SecondaryButton(stringResource(R.string.speech_remove)) {
                         grants.set(pkg, "hosted", false)
                         grants.setEndpoint(pkg, null)
                         back()
