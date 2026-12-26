@@ -119,6 +119,20 @@ data class SpeechResult(val pending: Boolean, val text: String?, val error: Int?
 
 /** Open speech streams and their asynchronous results, one active operation per package. Audio stays in memory. */
 class SpeechStreams {
+    private val work = mutableMapOf<String, kotlinx.coroutines.Job>()
+
+    /** Attach before starting so cancellation racing with decoding cannot start stale work. */
+    @Synchronized internal fun attach(pkg: String, operation: ByteArray, job: kotlinx.coroutines.Job) {
+        val state = results[pkg]
+        if (state == null || !same(state.operation, operation) || !state.pending || pkg in work) {
+            job.cancel()
+            return
+        }
+        work[pkg] = job
+        job.invokeOnCompletion { synchronized(this) { work.remove(pkg, job) } }
+        job.start()
+    }
+
     private class Open(val requestId: Int, val operation: ByteArray, val blocks: MutableList<ByteArray>, var samples: Int)
     private class State(val operation: ByteArray, var pending: Boolean = true, var text: String? = null, var error: Int? = null)
     private val open = mutableMapOf<String, Open>()
@@ -129,6 +143,7 @@ class SpeechStreams {
 
     /** A new stream/operation; drops the package's previous open stream and result. */
     @Synchronized fun start(pkg: String, requestId: Int): ByteArray {
+        work.remove(pkg)?.cancel()
         val operation = ByteArray(16).also(random::nextBytes)
         open[pkg] = Open(requestId, operation, mutableListOf(), 0)
         results[pkg] = State(operation)
@@ -187,6 +202,9 @@ class SpeechStreams {
 
     @Synchronized fun cancel(pkg: String, operation: ByteArray) {
         if (open[pkg]?.let { same(it.operation, operation) } == true) open.remove(pkg)
-        if (results[pkg]?.let { same(it.operation, operation) } == true) results.remove(pkg)
+        if (results[pkg]?.let { same(it.operation, operation) } == true) {
+            results.remove(pkg)
+            work.remove(pkg)?.cancel()
+        }
     }
 }

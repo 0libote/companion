@@ -141,10 +141,20 @@ public struct SpeechSnapshot: Sendable {
     private struct State { let operation: Data; var pending = true; var text: String?; var error: RPCStatus? }
     private var open: [String: Open] = [:]
     private var results: [String: State] = [:]
+    private var work: [String: Task<Void, Never>] = [:]
+
+    func attach(_ package: String, operation: Data, task: Task<Void, Never>) {
+        guard results[package]?.operation == operation, work[package] == nil else {
+            task.cancel()
+            return
+        }
+        work[package] = task
+    }
     public init() {}
 
     /// A new stream/operation; drops the package's previous open stream and result.
     public func start(_ package: String, requestId: UInt8) -> Data {
+        work.removeValue(forKey: package)?.cancel()
         let operation = Data(UUID().uuid)
         open[package] = Open(requestId: requestId, operation: operation, blocks: [], samples: 0)
         results[package] = State(operation: operation)
@@ -193,6 +203,7 @@ public struct SpeechSnapshot: Sendable {
 
     public func complete(_ package: String, operation: Data, text: String) {
         guard var r = results[package], r.operation == operation else { return }
+        work[package] = nil
         r.pending = false
         r.text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         r.error = nil
@@ -201,6 +212,7 @@ public struct SpeechSnapshot: Sendable {
 
     public func fail(_ package: String, operation: Data, error: RPCStatus) {
         guard var r = results[package], r.operation == operation else { return }
+        work[package] = nil
         r.pending = false
         r.text = nil
         r.error = error
@@ -209,6 +221,9 @@ public struct SpeechSnapshot: Sendable {
 
     public func cancel(_ package: String, operation: Data) {
         if open[package]?.operation == operation { open[package] = nil }
-        if results[package]?.operation == operation { results[package] = nil }
+        if results[package]?.operation == operation {
+            results[package] = nil
+            work.removeValue(forKey: package)?.cancel()
+        }
     }
 }

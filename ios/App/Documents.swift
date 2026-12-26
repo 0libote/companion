@@ -183,29 +183,27 @@ actor Documents {
         } else {
             state = PackageState()
         }
-        if package == "dictate", state.folder == nil, !state.migratedLegacy {
+        if state.folder == nil, !state.migratedLegacy, let url = LegacyFolder.source(package, fm) {
             state.migratedLegacy = true
-            if let legacy = migrateLegacyDictateFolder() {
-                state.folder = legacy
+            if let data = try? Data(contentsOf: url), let folder = try? JSONDecoder().decode(Folder.self, from: data) {
+                state.folder = folder
+                do {
+                    try saveState(package, state)
+                    try? fm.removeItem(at: url)
+                } catch { state.migratedLegacy = false }
             }
-            try? saveState(package, state)
         }
         states[package] = state
         return state
     }
 
-    private func migrateLegacyDictateFolder() -> Folder? {
-        guard let appSupport = try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false) else {
-            return nil
+    private enum LegacyFolder {
+        static func source(_ package: String, _ fm: FileManager) -> URL? {
+            guard package == "dictate", let support = try? fm.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false
+            ) else { return nil }
+            return support.appendingPathComponent("Dictate", isDirectory: true).appendingPathComponent("folder.json")
         }
-        let legacyURL = appSupport.appendingPathComponent("Dictate", isDirectory: true)
-            .appendingPathComponent("folder.json")
-        guard let data = try? Data(contentsOf: legacyURL),
-              let folder = try? JSONDecoder().decode(Folder.self, from: data) else {
-            return nil
-        }
-        try? fm.removeItem(at: legacyURL)
-        return folder
     }
 
     private func saveState(_ package: String, _ state: PackageState) throws {
@@ -249,6 +247,7 @@ actor Documents {
     }
 
     func reset(_ package: String) {
+        if let url = LegacyFolder.source(package, fm) { try? fm.removeItem(at: url) }
         states[package] = nil
         snapshots[package] = nil
         if let url = try? stateFile(package) {

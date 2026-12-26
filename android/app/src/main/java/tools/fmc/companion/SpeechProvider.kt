@@ -10,6 +10,9 @@ internal fun speechLocale(locale: Locale, installed: List<String>): String {
 }
 
 internal class SpeechEndpoint(val url: String, val model: String, val token: String) {
+    fun matches(other: SpeechEndpoint?) =
+        other != null && url == other.url && model == other.model && token == other.token
+
     fun valid(): Boolean = runCatching {
         val uri = java.net.URI(url)
         uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.rawUserInfo == null &&

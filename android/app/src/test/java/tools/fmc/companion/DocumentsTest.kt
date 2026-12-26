@@ -13,14 +13,14 @@ import tools.fmc.companion.wire.RpcError
 import tools.fmc.companion.wire.RpcStatus
 
 class DocumentsTest {
-    private class FakeBackend : DictateDocuments {
+    private class FakeBackend : DocumentBackend {
         val files = linkedMapOf<String, ByteArray>()
         var failWrite = false
 
         override fun permit(tree: String) = "Notes"
         override fun children(tree: String) = files.keys.map { it.removePrefix("$tree/") }.toSet()
         override fun entries(tree: String) = files.keys.filter { it.startsWith("$tree/") }
-            .mapIndexed { i, k -> DictateDocument(k, k.removePrefix("$tree/"), (i + 1).toLong()) }
+            .mapIndexed { i, k -> DocumentEntry(k, k.removePrefix("$tree/"), (i + 1).toLong()) }
         override fun create(tree: String, name: String): String = "$tree/$name".also { files[it] = ByteArray(0) }
         override fun read(tree: String, document: String) = files[document]
         override fun write(document: String, bytes: ByteArray) {

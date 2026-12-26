@@ -8,7 +8,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -17,13 +16,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-internal class AndroidDictateDocuments(context: Context) : DictateDocuments {
+internal class AndroidDocumentBackend(context: Context) : DocumentBackend {
     private val resolver = context.contentResolver
 
     override fun permit(tree: String): String {
@@ -32,14 +30,14 @@ internal class AndroidDictateDocuments(context: Context) : DictateDocuments {
         return displayName(directory(uri))
     }
 
-    override fun entries(tree: String): List<DictateDocument> {
+    override fun entries(tree: String): List<DocumentEntry> {
         val uri = Uri.parse(tree)
         val children = Docs.buildChildDocumentsUriUsingTree(uri, Docs.getTreeDocumentId(uri))
         return resolver.query(children, arrayOf(Docs.Document.COLUMN_DOCUMENT_ID, Docs.Document.COLUMN_DISPLAY_NAME,
             Docs.Document.COLUMN_LAST_MODIFIED, Docs.Document.COLUMN_MIME_TYPE), null, null, null).use { cursor ->
             checkNotNull(cursor)
             buildList { while (cursor.moveToNext()) {
-                if (cursor.getString(3) != Docs.Document.MIME_TYPE_DIR) add(DictateDocument(
+                if (cursor.getString(3) != Docs.Document.MIME_TYPE_DIR) add(DocumentEntry(
                     Docs.buildDocumentUriUsingTree(uri, cursor.getString(0)).toString(), cursor.getString(1), cursor.getLong(2)))
             } }
         }
@@ -89,12 +87,14 @@ internal fun DocumentFolderSection(pkg: String) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) folder = selectDocumentFolder(pkg, uri.toString())
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.doc_folder), Modifier.weight(1f), fontWeight = FontWeight.Medium)
-        Text(folder ?: stringResource(R.string.doc_no_folder), color = Fmc.secondary)
-    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        PrimaryButton(stringResource(R.string.doc_choose_folder)) { picker.launch(null) }
+        Text(stringResource(R.string.doc_folder), fontWeight = FontWeight.Medium)
+        folder?.let {
+            Text(it, color = Fmc.secondary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        SecondaryButton(stringResource(if (folder == null) R.string.doc_choose_folder else R.string.doc_change_folder)) {
+            picker.launch(null)
+        }
         Text(
             stringResource(R.string.doc_folder_disclosure),
             style = MaterialTheme.typography.bodySmall,

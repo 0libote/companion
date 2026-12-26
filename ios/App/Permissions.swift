@@ -47,6 +47,13 @@ import WireKit
     private init() {
         store = UserDefaults.standard.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Store.self, from: $0) }
             ?? Store()
+        // Legacy upload grants must never authorize a new endpoint.
+        for pkg in packages where caps(pkg).contains("groq") {
+            store.grants[pkg]?["groq"] = nil
+            store.asked[pkg]?["groq"] = nil
+            Keychain.set("g|\(pkg)", nil)
+            save()
+        }
     }
 
     private func save() {
@@ -136,7 +143,7 @@ import WireKit
         save()
     }
 
-    struct SpeechEndpoint: Codable {
+    struct SpeechEndpoint: Codable, Equatable {
         let url: URL
         let model: String
         let token: String

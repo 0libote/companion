@@ -778,3 +778,18 @@ let storageIDs = Data(RPCMethod.free)
         #expect(forecastDay(midnight(23, zone), now: now, calendar: ny) == 1, "\(zone)")
     }
 }
+
+@Test @MainActor func speechCancellationIsScopedToTheOperation() {
+    let streams = SpeechStreams()
+    let first = streams.start("notes", requestId: 1)
+    let task = Task { @MainActor in await Task.yield() }
+    streams.attach("notes", operation: first, task: task)
+    let second = streams.start("notes", requestId: 2)
+    #expect(task.isCancelled)
+    let next = Task { @MainActor in await Task.yield() }
+    streams.attach("notes", operation: second, task: next)
+    streams.cancel("notes", operation: first)
+    #expect(!next.isCancelled)
+    streams.cancel("notes", operation: second)
+    #expect(next.isCancelled)
+}

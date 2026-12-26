@@ -28,6 +28,20 @@ class Grants(context: Context) {
     private val secure = SecureStore(context)
     private val jobs = Jobs(context)
 
+    init {
+        // Retire the vendor-specific permission without transferring consent to any endpoint.
+        if (!prefs.getBoolean("speech_grants_v2", false)) {
+            val change = prefs.edit()
+            for ((pkg, cap) in parts("g|") + parts("p|")) {
+                if (cap == "groq") {
+                    change.remove("g|$pkg|$cap").remove("p|$pkg|$cap")
+                    secure["g|$pkg"] = null
+                }
+            }
+            change.putBoolean("speech_grants_v2", true).apply()
+        }
+    }
+
     private fun parts(prefix: String) = prefs.all.keys.filter { it.startsWith(prefix) }
         .map { it.removePrefix(prefix).split("|", limit = 2) }.filter { it.size == 2 }.map { it[0] to it[1] }
 

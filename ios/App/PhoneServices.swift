@@ -244,116 +244,8 @@ import WireKit
         try await Documents.shared.handle(package, method: method, args: args)
     }
 
-    /// audio.transcribe's finish: native Speech first by default, or Hosted first when configured; Hosted only runs when
-    /// granted and a key is configured. Audio, transcripts, and keys are never logged.
     func transcribe(_ package: String, wav: Data) async throws -> String {
-        let order = Permissions.shared.transcriberOrder(package)
-        var providers: [@MainActor () async throws -> String] = [
-            { try await self.transcribeSystem(package, wav: wav) }
-        ]
-        if Permissions.shared.grants(package)["hosted"] == true && Permissions.shared.endpoint(package) != nil {
-            providers.append { try await self.transcribeHosted(package, wav: wav) }
-        }
-        if order == .hostedFirst { providers.reverse() }
-        var failure: Error = RPCStatus.unavailable
-        for provider in providers {
-            try Task.checkCancellation()
-            do { return try await provider() }
-            catch { failure = error }
-        }
-        throw failure
-    }
-
-    private func transcribeSystem(_ package: String, wav: Data) async throws -> String {
-        var auth = SFSpeechRecognizer.authorizationStatus()
-        if auth == .notDetermined {
-            auth = await requestSpeechAuthorization()
-        }
-        guard auth == .authorized else {
-            logTranscribe(package, engine: "system", status: .denied)
-            throw RPCStatus.denied
-        }
-        guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
-            logTranscribe(package, engine: "system", status: .unavailable)
-            throw RPCStatus.unavailable
-        }
-        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("transcribe-\(UUID().uuidString).wav")
-        do {
-            try wav.write(to: tempURL, options: .atomic)
-        } catch {
-            logTranscribe(package, engine: "system", status: .unavailable)
-            throw RPCStatus.unavailable
-        }
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-
-        do {
-            let text = try await withDeadline(.seconds(20)) {
-                try await recognizeSpeech(url: tempURL)
-            }
-            logTranscribe(package, engine: "system", status: .ok)
-            return text
-        } catch let status as RPCStatus {
-            logTranscribe(package, engine: "system", status: status)
-            throw status
-        } catch {
-            logTranscribe(package, engine: "system", status: .unavailable)
-            throw RPCStatus.unavailable
-        }
-    }
-
-    private func transcribeHosted(_ package: String, wav: Data) async throws -> String {
-        guard Permissions.shared.grants(package)["transcription"] == true,
-              Permissions.shared.grants(package)["hosted"] == true,
-              let provider = Permissions.shared.endpoint(package) else {
-            logTranscribe(package, engine: "hosted", status: .denied)
-            throw RPCStatus.denied
-        }
-        var req = URLRequest(url: provider.url, timeoutInterval: 20)
-        req.httpMethod = "POST"
-        req.setValue("FMC-Companion", forHTTPHeaderField: "User-Agent")
-        req.setValue("Bearer \(provider.token)", forHTTPHeaderField: "Authorization")
-        req.setValue("multipart/form-data; boundary=\(hostedBoundary)", forHTTPHeaderField: "Content-Type")
-        req.httpBody = hostedMultipart(wav: wav, model: provider.model)
-        let code: Int
-        let body: Data
-        do {
-            (code, body) = try await withDeadline(.seconds(25)) { [req] in
-                let (bytes, response) = try await Self.hosted.bytes(for: req, delegate: NoSpeechRedirect())
-                var body = Data()
-                for try await b in bytes {
-                    body.append(b)
-                    if body.count > 8192 { throw RPCStatus.unavailable }
-                }
-                return ((response as? HTTPURLResponse)?.statusCode ?? 0, body)
-            }
-        } catch let status as RPCStatus {
-            logTranscribe(package, engine: "hosted", status: status)
-            throw status
-        } catch {
-            logTranscribe(package, engine: "hosted", status: .unavailable)
-            throw RPCStatus.unavailable
-        }
-        switch code {
-        case 200..<300:
-            let text = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            logTranscribe(package, engine: "hosted", status: .ok)
-            return text
-        case 401, 403:
-            logTranscribe(package, engine: "hosted", status: .denied)
-            throw RPCStatus.denied
-        case 413:
-            logTranscribe(package, engine: "hosted", status: .tooLarge)
-            throw RPCStatus.tooLarge
-        default:
-            logTranscribe(package, engine: "hosted", status: .unavailable)
-            throw RPCStatus.unavailable
-        }
-    }
-
-    private func logTranscribe(_ package: String, engine: String, status: RPCStatus) {
-        let i = Int(status.rawValue)
-        let label = i < DevLog.statuses.count ? DevLog.statuses[i] : "\(i)"
-        DevLog.shared.log("\(package) audio.transcribe [\(engine)] → \(label)")
+        try await SpeechService.transcribe(package, wav: wav)
     }
 
     func notifications(limit: Int) async throws -> [PhoneNotification] { throw RPCStatus.unavailable }
@@ -396,15 +288,6 @@ import WireKit
         c.httpShouldSetCookies = false
         c.urlCache = nil
         c.timeoutIntervalForRequest = 6
-        return URLSession(configuration: c)
-    }()
-
-    private static let hosted: URLSession = {
-        let c = URLSessionConfiguration.ephemeral
-        c.httpCookieStorage = nil
-        c.httpShouldSetCookies = false
-        c.urlCache = nil
-        c.timeoutIntervalForRequest = 20
         return URLSession(configuration: c)
     }()
 
@@ -550,7 +433,12 @@ private final class SpeechRecognitionState: @unchecked Sendable {
     private var cancelled = false
 
     func setContinuation(_ c: CheckedContinuation<String, Error>) {
-        lock.withLock { continuation = c }
+        let alreadyCancelled = lock.withLock {
+            if cancelled { return true }
+            continuation = c
+            return false
+        }
+        if alreadyCancelled { c.resume(throwing: CancellationError()) }
     }
 
     func setTask(_ t: SFSpeechRecognitionTask) {
@@ -577,5 +465,157 @@ private final class SpeechRecognitionState: @unchecked Sendable {
         }
         t?.cancel()
         c?.resume(throwing: RPCStatus.unavailable)
+    }
+}
+
+// MARK: - Speech providers
+
+@MainActor private protocol SpeechProvider {
+    func recognize(_ package: String, wav: Data) async throws -> String
+}
+
+@MainActor private enum SpeechService {
+    static func transcribe(_ package: String, wav: Data) async throws -> String {
+        let permissions = Permissions.shared
+        var providers: [any SpeechProvider] = [DeviceSpeech()]
+        if permissions.grants(package)["hosted"] == true, let config = permissions.endpoint(package) {
+            providers.append(WhisperSpeech(config: config))
+        }
+        if permissions.transcriberOrder(package) == .hostedFirst { providers.reverse() }
+        var failure: Error = RPCStatus.unavailable
+        for provider in providers {
+            try Task.checkCancellation()
+            guard permissions.grants(package)["transcription"] == true else { throw RPCStatus.denied }
+            do { return try await provider.recognize(package, wav: wav) }
+            catch { failure = error }
+        }
+        throw failure
+    }
+}
+
+// The generic RPC timeout permits detached work. Speech must stop its children on cancellation.
+private func speechDeadline<T: Sendable>(
+    _ limit: Duration, _ work: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { group in
+        defer { group.cancelAll() }
+        group.addTask {
+            try Task.checkCancellation()
+            return try await work()
+        }
+        group.addTask {
+            try await Task.sleep(for: limit)
+            throw RPCStatus.unavailable
+        }
+        guard let value = try await group.next() else { throw CancellationError() }
+        return value
+    }
+}
+
+@MainActor private func logTranscribe(_ package: String, engine: String, status: RPCStatus) {
+    let i = Int(status.rawValue)
+    let label = i < DevLog.statuses.count ? DevLog.statuses[i] : "\(i)"
+    DevLog.shared.log("\(package) audio.transcribe [\(engine)] → \(label)")
+}
+
+@MainActor private struct DeviceSpeech: SpeechProvider {
+    func recognize(_ package: String, wav: Data) async throws -> String {
+        var auth = SFSpeechRecognizer.authorizationStatus()
+        if auth == .notDetermined {
+            auth = await requestSpeechAuthorization()
+        }
+        try Task.checkCancellation()
+        guard auth == .authorized else {
+            logTranscribe(package, engine: "system", status: .denied)
+            throw RPCStatus.denied
+        }
+        guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
+            logTranscribe(package, engine: "system", status: .unavailable)
+            throw RPCStatus.unavailable
+        }
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("transcribe-\(UUID().uuidString).wav")
+        do {
+            try wav.write(to: tempURL, options: .atomic)
+        } catch {
+            logTranscribe(package, engine: "system", status: .unavailable)
+            throw RPCStatus.unavailable
+        }
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        do {
+            let text = try await speechDeadline(.seconds(20)) {
+                try await recognizeSpeech(url: tempURL)
+            }
+            logTranscribe(package, engine: "system", status: .ok)
+            return text
+        } catch let status as RPCStatus {
+            logTranscribe(package, engine: "system", status: status)
+            throw status
+        } catch {
+            logTranscribe(package, engine: "system", status: .unavailable)
+            throw RPCStatus.unavailable
+        }
+    }
+}
+
+@MainActor private struct WhisperSpeech: SpeechProvider {
+    let config: Permissions.SpeechEndpoint
+
+    private static let hosted: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.httpCookieStorage = nil
+        c.httpShouldSetCookies = false
+        c.urlCache = nil
+        c.timeoutIntervalForRequest = 20
+        return URLSession(configuration: c)
+    }()
+
+    func recognize(_ package: String, wav: Data) async throws -> String {
+        guard Permissions.shared.grants(package)["transcription"] == true,
+              Permissions.shared.grants(package)["hosted"] == true,
+              let provider = Permissions.shared.endpoint(package), provider == config else {
+            logTranscribe(package, engine: "hosted", status: .denied)
+            throw RPCStatus.denied
+        }
+        var req = URLRequest(url: provider.url, timeoutInterval: 20)
+        req.httpMethod = "POST"
+        req.setValue("FMC-Companion", forHTTPHeaderField: "User-Agent")
+        req.setValue("Bearer \(provider.token)", forHTTPHeaderField: "Authorization")
+        req.setValue("multipart/form-data; boundary=\(hostedBoundary)", forHTTPHeaderField: "Content-Type")
+        req.httpBody = hostedMultipart(wav: wav, model: provider.model)
+        let code: Int
+        let body: Data
+        do {
+            (code, body) = try await speechDeadline(.seconds(25)) { [req, session = Self.hosted] in
+                let (bytes, response) = try await session.bytes(for: req, delegate: NoSpeechRedirect())
+                var body = Data()
+                for try await b in bytes {
+                    body.append(b)
+                    if body.count > 8192 { throw RPCStatus.unavailable }
+                }
+                return ((response as? HTTPURLResponse)?.statusCode ?? 0, body)
+            }
+        } catch let status as RPCStatus {
+            logTranscribe(package, engine: "hosted", status: status)
+            throw status
+        } catch {
+            logTranscribe(package, engine: "hosted", status: .unavailable)
+            throw RPCStatus.unavailable
+        }
+        switch code {
+        case 200..<300:
+            let text = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            logTranscribe(package, engine: "hosted", status: .ok)
+            return text
+        case 401, 403:
+            logTranscribe(package, engine: "hosted", status: .denied)
+            throw RPCStatus.denied
+        case 413:
+            logTranscribe(package, engine: "hosted", status: .tooLarge)
+            throw RPCStatus.tooLarge
+        default:
+            logTranscribe(package, engine: "hosted", status: .unavailable)
+            throw RPCStatus.unavailable
+        }
     }
 }

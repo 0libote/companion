@@ -377,10 +377,10 @@ A stream is one `start`, many `chunk`s and an async `finish`/`result` (or `cance
 
 | Step | Args | Answer |
 |---|---|---|
-| start | `00 01` | `OK`, one opaque 16-byte operation ID (`op`); the stream is open. A new start drops an open stream and cached result |
+| start | `00 01` | `OK`, one opaque 16-byte operation ID (`op`); the stream is open. A new start cancels previous work and drops an open stream and cached result |
 | chunk | `01 seq:u16 block` | nothing; see below |
 | finish | `02 op:16` | Record 0 is `SPEECH_PENDING` (`0`), `SPEECH_FINAL` (`1`) + transcript records, or `SPEECH_EMPTY` (`2`) |
-| cancel | `03 op:16` | `OK`, no records; drops the open stream and cached result |
+| cancel | `03 op:16` | `OK`, no records; cancels active recognition or upload and drops the open stream and cached result |
 | result | `04 op:16` | Poll for an in-flight `finish`: `SPEECH_PENDING`, `SPEECH_FINAL` + transcript records, or `SPEECH_EMPTY` |
 
 Unknown steps are `BAD_REQUEST`. A chunk is taken only for an open stream with the start request ID.
@@ -391,7 +391,7 @@ bytes (3 + n, so 2n samples). A chunk's args are at most 123 bytes, so `block` i
 29.25 ms (`audio.adpcm` vectors). At 34 chunks a second a minute of speech is about 2400 chunks, 250 KB.
 
 The blocks are decoded and made into mono 8 kHz PCM16 WAV in memory. Audio is never retained in storage or logged.
-The open stream keeps the blocks for a repeated `finish`; `cancel`, a new `start` or the phone process ending drops
+Cancellation stops pending work but cannot recall audio already uploaded. The phone reuses the pending or cached result for a repeated `finish`; `cancel`, a new `start` or the phone process ending drops
 them.
 
 - **chunk**: no reply, also when the watch's outbox drops one. `seq` counts the blocks the app sent; gaps are allowed
@@ -405,7 +405,7 @@ them.
   with bearer authentication to the configured URL. Transcripts are trimmed and answered after record 0 (SPEECH_FINAL) as records of
   1–121 UTF-8 bytes cut on code points, at most 24 records (2904 bytes; the rest is dropped); empty is `OK` with
   `SPEECH_EMPTY` (`audio.transcript` vectors). `401`/`403` is `DENIED`; `413` `TOO_LARGE`; `429`, another status, no
-  network or timeout is `UNAVAILABLE`. A provider error is terminal for that operation. Start a new recording to retry. On success the open stream is dropped and the transcript cached per package and `id` for `result`
+  network or timeout is `UNAVAILABLE`. After the permitted providers have failed, the final error is terminal for that operation. Start a new recording to retry. On success the open stream is dropped and the transcript cached per package and `id` for `result`
   polling.
 
 ### `0x60 storage.get`, `0x61 storage.put`, `0x62 storage.delete`
@@ -614,7 +614,7 @@ client, so anyone in range can read them off the air.
 - Location: only 0.1° and the locality, and only after the user allowed `location` for that package, with the same
   line on the permission screen.
 - Audio and transcripts (`audio.transcribe`): the app's recorded speech goes over the channel to the companion, which
-  transcribes it using the phone's speech recognizer by default or Hosted when configured/selected as fallback. The
+  transcribes it using the phone's speech recognizer by default or a hosted service when configured and permitted. The
   transcript travels back over the same channel, and any saved notes are stored via generic `documents.*` in the
   user-chosen folder. Developer logs contain RPC status and provider tag (`[system]` or `[hosted]`) only.
   Before public release, resolve whether this Bluetooth link is acceptable for recorded speech and transcripts, and

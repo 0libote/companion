@@ -625,11 +625,13 @@ public func answer(_ message: Data, package: String?, host: any RPCHost,
                 samples.append(contentsOf: decoded)
             }
             let wav = wavPCM16(samples)
-            Task { @MainActor in
+            let task = Task { @MainActor in
+                guard !Task.isCancelled else { return }
                 do { audio.complete(package, operation: op, text: try await host.transcribe(package, wav: wav)) }
                 catch let s as RPCStatus { audio.fail(package, operation: op, error: s) }
                 catch { audio.fail(package, operation: op, error: .unavailable) }
             }
+            audio.attach(package, operation: op, task: task)
             return [Data([speechPending])]
         case 3:
             let op = try operation()

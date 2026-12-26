@@ -495,15 +495,18 @@ private suspend fun answerAudio(pkg: String, id: Int, args: ByteArray, phone: Ph
                 o += s.size
             }
             val wav = wavPcm16(pcm)
-            CoroutineScope(Dispatchers.IO).launch {
+            val job = CoroutineScope(Dispatchers.IO).launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                 try {
                     audio.complete(pkg, op, phone.transcribe(pkg, wav))
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
                 } catch (e: RpcError) {
                     audio.fail(pkg, op, e.status)
                 } catch (_: Throwable) {
                     audio.fail(pkg, op, RpcStatus.UNAVAILABLE)
                 }
             }
+            audio.attach(pkg, op, job)
             listOf(byteArrayOf(SPEECH_PENDING.toByte()))
         }
         3 -> {
