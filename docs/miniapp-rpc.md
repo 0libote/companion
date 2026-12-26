@@ -418,7 +418,7 @@ them.
   with bearer authentication to the configured URL. Transcripts are trimmed and answered after record 0 (SPEECH_FINAL) as records of
   1–121 UTF-8 bytes cut on code points, at most 24 records (2904 bytes; the rest is dropped); empty is `OK` with
   `SPEECH_EMPTY` (`audio.transcript` vectors). `401`/`403` is `DENIED`; `413` `TOO_LARGE`; `429`, another status, no
-  network or timeout is `UNAVAILABLE`. After the permitted providers have failed, the final error is terminal for that operation. Start a new recording to retry. On success the open stream is dropped and the transcript cached per package and `id` for `result`
+  network or timeout is `UNAVAILABLE`. After the permitted providers have failed, the final error is terminal for that operation. Start a new recording to retry. On success the open stream is dropped and the transcript cached per package and `op` for `result`
   polling.
 
 ### `0x60 storage.get`, `0x61 storage.put`, `0x62 storage.delete`
