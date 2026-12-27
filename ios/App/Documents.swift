@@ -24,7 +24,7 @@ private func extensionOf(_ name: String) -> String {
     return allowedExtensions.first { lower.hasSuffix($0) } ?? ".md"
 }
 
-private func utf8Prefix(_ text: String, maxBytes: Int) -> String {
+private func utf8Prefix(_ text: String, _ maxBytes: Int) -> String {
     var bytes = 0
     var end = text.unicodeScalars.startIndex
     for scalar in text.unicodeScalars {
