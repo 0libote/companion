@@ -72,6 +72,15 @@ import WireKit
         #expect(Logins.shared.get(package, "ha.example.net") == nil)
     }
 
+    @Test func haptics() async throws {
+        let out = try await run("""
+            const out = [], refused = async p => { try { return await p } catch (e) { return e.message } }
+            for (const kind of ["tap", "tick", "error", "buzz"]) out.push(await refused(fmc.haptic(kind)))
+            return JSON.stringify(out)
+            """)
+        #expect(out == #"[null,null,null,"invalid"]"#)
+    }
+
     @Test func noNetworkAndNoWayOut() async throws {
         let out = try await run("""
             const out = []
