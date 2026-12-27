@@ -179,6 +179,7 @@ What a page has, on both platforms, each call a Promise:
 | `fmc.request(method, url, body)` | A web request from the phone, with the host's headers, sign-in and cookies: `{status, body}`, the body as text, at most 256 KiB. For a Test button or a list to pick from |
 | `fmc.login(host, {authorize, token, client, scope})` | Signs the user in (below); from then on the app's requests to that host carry the access token |
 | `fmc.logout(host)` | Forgets the sign-in on the phone. The service isn't told |
+| `fmc.haptic(kind)` | A touch felt under the finger, unless the user has them off: `tap` (something is picked up), `tick` (a step passed, a switch flipped), `error` (refused). Newer than the rest: call it as `fmc.haptic?.("tick")` |
 
 A refusal is an Error whose message is `invalid`, `token` (a token given to `set`, it belongs in `setHeader`), `full`,
 `denied` (the user said no, or closed the sign-in) or `failed` (no answer, or the service refused the sign-in).

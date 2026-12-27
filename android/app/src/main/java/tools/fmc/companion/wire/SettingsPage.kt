@@ -31,6 +31,7 @@ fun settingsDocument(html: String) = """
     headers: h => call("headers", h), setHeader: (h, n, v) => call("setHeader", h, n, v ?? ""),
     request: (m, u, b) => call("request", m, u, b ?? ""),
     login: (h, o) => call("login", h, o.authorize, o.token, o.client, o.scope ?? ""), logout: h => call("logout", h),
+    haptic: kind => call("haptic", kind),
   });
 }</script>
 """.trim() + "\n" + html

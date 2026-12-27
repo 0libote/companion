@@ -1,6 +1,7 @@
 package tools.fmc.companion
 
 import android.content.Context
+import android.view.HapticFeedbackConstants
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -74,7 +75,7 @@ fun SettingsPageScreen(pkg: String, html: String, back: () -> Unit) {
 class Refused(why: String) : Exception(why)
 
 /** What the page can do: read and write its own app's settings, set (never read) that app's headers and sign-ins, and
- *  send requests with them to hosts the user allows (`confirm` asks). Refusals reach the page as an Error with
+ *  send requests with them to hosts the user allows (`confirm` asks), and make the phone tick. Refusals reach the page as an Error with
  *  [Refused]'s message. */
 class SettingsBridge(private val context: Context, private val pkg: String, private val view: WebView, private val confirm: suspend (String) -> Boolean) {
     private val store = appStorage(context)
@@ -124,6 +125,16 @@ class SettingsBridge(private val context: Context, private val pkg: String, priv
         }
         "logout" to 2 -> {
             logins.set(pkg, host(a[1]), null)
+            null
+        }
+        "haptic" to 2 -> {
+            val kind = when (a[1]) {
+                "tap" -> HapticFeedbackConstants.LONG_PRESS
+                "tick" -> HapticFeedbackConstants.CLOCK_TICK
+                "error" -> HapticFeedbackConstants.REJECT
+                else -> throw Refused("invalid")
+            }
+            view.post { view.performHapticFeedback(kind) } // a page's calls come on a thread of their own
             null
         }
         else -> throw Refused("invalid")

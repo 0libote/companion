@@ -14,7 +14,7 @@ struct SettingsPage: UIViewRepresentable {
 }
 
 /// What the page can do: read and write its own app's settings, set (never read) that app's headers and sign-ins, and
-/// send requests with them to hosts the user allows. Refusals reach the page as an Error whose message is `invalid`,
+/// send requests with them to hosts the user allows, and make the phone tick. Refusals reach the page as an Error whose message is `invalid`,
 /// `token`, `full`, `denied` or `failed`.
 @MainActor final class SettingsBridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
     let package: String
@@ -22,6 +22,8 @@ struct SettingsPage: UIViewRepresentable {
     private weak var view: WKWebView?
     /// The last question to the user: the next waits for it.
     private var asking: Task<Bool, Never>?
+    // kept: a new one wakes the Taptic Engine first, too late for a finger that is moving
+    private let impact = UIImpactFeedbackGenerator(style: .medium), selection = UISelectionFeedbackGenerator()
 
     func webView(_ html: String) -> WKWebView {
         let c = WKWebViewConfiguration()
@@ -110,6 +112,14 @@ struct SettingsPage: UIViewRepresentable {
         case ("logout", 2):
             guard let host = headerHost(a[1]) else { return (nil, "invalid") }
             Logins.shared.set(package, host, nil)
+            return (NSNull(), nil)
+        case ("haptic", 2):
+            switch a[1] {
+            case "tap": impact.impactOccurred(); selection.prepare()
+            case "tick": selection.selectionChanged(); selection.prepare()
+            case "error": UINotificationFeedbackGenerator().notificationOccurred(.error)
+            default: return (nil, "invalid")
+            }
             return (NSNull(), nil)
         default: return (nil, "invalid")
         }
