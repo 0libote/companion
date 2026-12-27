@@ -35,7 +35,7 @@ import WireKit
     }
 
     struct Check {
-        /// one per line, newest record first (a moderator's draft over the live one): patched, custom, then stock
+        /// one per line, newest record first (a draft over the live one): patched, custom, then stock
         var firmwares: [Release] = []
         var loader: Release?
         /// the store's loader package: its CRC tells whether the watch has it, and it is what Update installs
@@ -88,6 +88,8 @@ import WireKit
 
     private(set) var check: Check?
     private(set) var checking = false
+    /// Bumped by each check: one that answers after a newer one began is dropped.
+    private var generation = 0
     /// When the last check for updates answered.
     private(set) var checked: Date?
     private(set) var checkError: String?
@@ -123,14 +125,15 @@ import WireKit
         return state.loader?.crc != want.crc
     }
 
-    /// The installed line has a newer stub than the watch, or a custom line a newer build of the same stub.
+    /// The installed line has a newer stub than the watch, or a custom line a newer build of the same stub. Newer, not
+    /// other: with nightly builds off the line's release is older than the draft on the watch, and no update.
     func firmwareUpdate(_ state: LoaderState?) -> Bool {
         guard let state, let fw = firmware, fw.kind != "stock" else { return false }
         let stub = Int(state.stub.version)
         guard fw.stub == stub, fw.kind == "custom" else { return fw.stub > stub }
         // installed before the phone kept versions: a newer build when the line has more than one of this stub
         guard let installedVersion else { return fw.changelog.filter { $0.stub == stub }.count > 1 }
-        return installedVersion != fw.version
+        return olderVersion(installedVersion, than: fw.version)
     }
 
     /// For the installed line, what the firmware update brings (the entries newer than the watch's stub), or with none
@@ -164,12 +167,17 @@ import WireKit
 
     func updates(_ state: LoaderState?) -> Int { (loaderUpdate(state) ? 1 : 0) + (firmwareUpdate(state) ? 1 : 0) }
 
-    /// `account`: a moderator's sign-in also lists the drafts, as fmc.tools does (fmc_pocketbase's list rule decides).
-    func refresh(_ account: Account? = nil) async {
+    /// `account`: a tester's or moderator's sign-in also lists the drafts, as fmc.tools does (fmc_pocketbase's list rule
+    /// decides); read again first, since its role can change on the site. `force`: over a check under way, which asked
+    /// with the old role.
+    func refresh(_ account: Account? = nil, force: Bool = false) async {
         if Self.demo != nil { return }
-        guard !checking else { return }
+        guard force || !checking else { return }
+        generation += 1
+        let mine = generation
         checking = true
-        defer { checking = false }
+        defer { if mine == generation { checking = false } }
+        await account?.restore()
         do {
             struct Page: Decodable { var items: [Record] }
             struct Record: Decodable { var id, collectionId, name, kind, version, image: String; var stub: Int; var published: Bool; var changelog: [Note]? }
@@ -177,7 +185,7 @@ import WireKit
             url.append(queryItems: [
                 // the watch's own records: a Watch 3 Pro build is never offered to a Watch Pro 2, and the other way round
                 .init(name: "filter", value: "device = '\(WatchModel.shared.device)' && (kind = 'patched' || kind = 'custom' || kind = 'stock' || kind = 'loader')"),
-                // newest first by creation: a download bumps the live record's `updated`, which hid a moderator's draft
+                // newest first by creation: a download bumps the live record's `updated`, which hid a draft
                 .init(name: "sort", value: "-created"),
                 .init(name: "fields", value: "id,collectionId,name,kind,version,image,stub,published,changelog"),
             ])
@@ -210,12 +218,21 @@ import WireKit
                 c.loaderPackage = pkg
                 c.loaderHeader = parseHeader(pkg)
             }
+            guard mine == generation else { return }
             check = c
             checked = .now
             checkError = nil
         } catch {
+            guard mine == generation else { return }
             checkError = String(localized: "Couldn't check for updates: \(error.localizedDescription)")
         }
+    }
+
+    /// Nightly builds on or off for the account, then the check again: its drafts come and go at once. Only the list
+    /// changes, never the watch.
+    func setNightly(_ on: Bool, _ account: Account) async throws {
+        try await account.setNightly(on)
+        await refresh(account, force: true)
     }
 
     /// A release over the stock OTA, then the wait for the watch to come back with it. Not tied to a screen: it goes

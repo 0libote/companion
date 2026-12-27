@@ -89,6 +89,14 @@
     <string name="delete_account_title">¿Eliminar tu cuenta de FMC?</string>
     <string name="delete_account_text">Se eliminarán tu cuenta y tu perfil en fmc.tools. No se puede deshacer.</string>
     <string name="delete_account_failed">No se pudo eliminar la cuenta</string>
+    <string name="nightly_builds">Versiones nightly</string>
+    <string name="nightly_footer">Firmware antes de su lanzamiento, marcado como borrador en la página Firmware. Nada se instala solo.</string>
+    <string name="nightly_signed_out">Firmware antes de su lanzamiento, marcado como borrador. Necesitas una cuenta de FMC: inicia sesión para activarlo.</string>
+    <string name="nightly_moderator">Eres moderador, así que siempre recibes las versiones nightly.</string>
+    <string name="nightly_ask_title">¿Activar las versiones nightly?</string>
+    <string name="nightly_ask_text">Las versiones nightly se generan automáticamente y normalmente solo se prueban en el emulador. Pueden dejar tu reloj inservible. Instálalas bajo tu propia responsabilidad.</string>
+    <string name="nightly_turn_on">Activar</string>
+    <string name="nightly_failed">No se pudieron cambiar las versiones nightly</string>
     <string name="status_updating">Actualizando</string>
     <string name="status_not_connected">No conectado</string>
     <string name="status_connecting">Conectando…</string>

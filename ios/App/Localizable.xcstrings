@@ -2436,6 +2436,34 @@
         }
       }
     },
+    "Couldn't change nightly builds" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось изменить настройку ночных сборок"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не вдалося змінити налаштування нічних збірок"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudieron cambiar las versiones nightly"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नाइटली बिल्ड की सेटिंग बदली नहीं जा सकी"
+          }
+        }
+      }
+    },
     "Couldn't change the faces on the watch: %@" : {
       "localizations" : {
         "ru" : {
@@ -3552,6 +3580,62 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "व्यायाम"
+          }
+        }
+      }
+    },
+    "Firmware before its release, listed as drafts on the Firmware page. Nothing installs by itself." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прошивки до релиза: на странице «Прошивка» они помечены как черновики. Само ничего не устанавливается."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прошивки до релізу: на сторінці «Прошивка» вони позначені як чернетки. Само нічого не встановлюється."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Firmware antes de su lanzamiento, marcado como borrador en la página Firmware. Nada se instala solo."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "रिलीज़ से पहले का फ़र्मवेयर, जो फ़र्मवेयर पेज पर ड्राफ़्ट के रूप में दिखता है। कुछ भी अपने आप इंस्टॉल नहीं होता।"
+          }
+        }
+      }
+    },
+    "Firmware before its release, listed as drafts. It needs an FMC account: sign in to turn it on." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прошивки до релиза, помечены как черновики. Нужен аккаунт FMC: войдите, чтобы включить."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Прошивки до релізу, позначені як чернетки. Потрібен акаунт FMC: увійдіть, щоб увімкнути."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Firmware antes de su lanzamiento, marcado como borrador. Necesitas una cuenta de FMC: inicia sesión para activarlo."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "रिलीज़ से पहले का फ़र्मवेयर, जो ड्राफ़्ट के रूप में दिखता है। इसके लिए FMC अकाउंट चाहिए: चालू करने के लिए साइन इन करें।"
           }
         }
       }
@@ -4899,6 +4983,62 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "नए"
+          }
+        }
+      }
+    },
+    "Nightly builds" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ночные сборки"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нічні збірки"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Versiones nightly"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नाइटली बिल्ड"
+          }
+        }
+      }
+    },
+    "Nightly builds are made automatically and are usually checked only in the emulator. They can brick your watch. Install them at your own risk." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ночные сборки делаются автоматически и обычно проверены только в эмуляторе. Они могут превратить часы в кирпич. Устанавливайте их на свой страх и риск."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Нічні збірки створюються автоматично й зазвичай перевірені лише в емуляторі. Вони можуть перетворити годинник на цеглину. Установлюйте їх на власний ризик."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las versiones nightly se generan automáticamente y normalmente solo se prueban en el emulador. Pueden dejar tu reloj inservible. Instálalas bajo tu propia responsabilidad."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नाइटली बिल्ड अपने आप बनते हैं और आम तौर पर सिर्फ़ एमुलेटर में जाँचे जाते हैं। इनसे आपकी घड़ी हमेशा के लिए खराब हो सकती है। इन्हें अपने जोखिम पर इंस्टॉल करें।"
           }
         }
       }
@@ -7983,6 +8123,62 @@
         }
       }
     },
+    "Turn on" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Включить"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Увімкнути"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activar"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "चालू करें"
+          }
+        }
+      }
+    },
+    "Turn on nightly builds?" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Включить ночные сборки?"
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Увімкнути нічні збірки?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Activar las versiones nightly?"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नाइटली बिल्ड चालू करें?"
+          }
+        }
+      }
+    },
     "UPDATED" : {
       "localizations" : {
         "ru" : {
@@ -8735,6 +8931,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Цей екран можна закрити: вкладка «Годинник» покаже, коли годинник повернеться."
+          }
+        }
+      }
+    },
+    "You're a moderator, so you always get nightly builds." : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Вы модератор, поэтому ночные сборки у вас включены всегда."
+          }
+        },
+        "uk" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ви модератор, тому нічні збірки у вас увімкнені завжди."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eres moderador, así que siempre recibes las versiones nightly."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आप मॉडरेटर हैं, इसलिए नाइटली बिल्ड आपको हमेशा मिलते हैं।"
           }
         }
       }

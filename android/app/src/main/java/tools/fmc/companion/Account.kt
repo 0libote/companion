@@ -1,8 +1,12 @@
 package tools.fmc.companion
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
@@ -15,8 +19,16 @@ import org.json.JSONObject
 // Email and password, plus the OAuth2 providers the server has on (Google). Sign-up stays on the site, but OAuth2
 // creates an account on first use, so the app offers account deletion (Google Play's account deletion rule).
 
-data class User(val id: String, val email: String, val name: String, val avatar: String = "") {
+/** [role]: `users.role`, "" (ordinary), "tester" or "moderator". The server lists the drafts to the last two. */
+data class User(val id: String, val email: String, val name: String, val avatar: String = "", val role: String = "") {
+    val isModerator get() = role == "moderator"
+    /** Nightly builds (drafts) are listed for this account. */
+    val nightly get() = role == "tester" || isModerator
     val avatarUrl get() = avatar.takeIf { it.isNotEmpty() }?.let { "$FMC/api/files/users/$id/$it?thumb=100x100" }
+
+    companion object {
+        fun from(j: JSONObject) = User(j.getString("id"), j.optString("email"), j.optString("name"), j.optString("avatar"), j.optString("role"))
+    }
 }
 
 data class OAuthProvider(val name: String, val displayName: String, val authURL: String, val codeVerifier: String) {
@@ -29,24 +41,47 @@ data class OAuthProvider(val name: String, val displayName: String, val authURL:
     }
 }
 
-class Account(private val store: SecureStore) {
-    var token: String? = store["token"]
+/** [saved]: the token kept from the last launch; [save] keeps a new one. [base]: another server, for the tests. */
+class Account(saved: String?, private val base: String = FMC, private val save: (String?) -> Unit) {
+    var token: String? = saved
         private set(value) {
             field = value
-            store["token"] = value
+            save(value)
         }
-    var user: User? = null
+    var user by mutableStateOf<User?>(null)
         private set
 
-    /** Checks the stored token and renews it; a rejected one signs out, offline keeps it for the next launch. */
+    /**
+     * Checks the stored token, renews it and reads the account again (its role can change on the site); a rejected one
+     * signs out, offline keeps it for the next time. At launch and with every firmware check.
+     */
     suspend fun restore() {
-        if (token == null) return
+        val sent = token ?: return
         try {
-            auth("auth-refresh", null)
+            val r = auth("auth-refresh", null)
+            // signed out, or in as someone else, meanwhile: that stands
+            if (token != null && (user == null || user?.id == r.getJSONObject("record").getString("id"))) signedIn(r)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: ServerError) {
-            if (e.status in setOf(401, 403, 404)) signOut()
+            if (e.status in setOf(401, 403, 404) && token == sent) signOut()
         } catch (_: Exception) {
         }
+    }
+
+    /**
+     * The account's own opt-in to nightly builds, the field fmc.tools/nightly sets too. The server takes it from anyone
+     * but a moderator, who has them anyway.
+     */
+    suspend fun setNightly(on: Boolean) {
+        val id = user?.id ?: return
+        // OkHttp: HttpURLConnection refuses PATCH
+        val (status, body) = fetch(api("records/$id"), 15_000, method = "PATCH",
+            body = JSONObject().put("role", if (on) "tester" else "").toString().toByteArray(),
+            headers = listOf("Authorization" to token.orEmpty(), "Content-Type" to "application/json"))
+        if (status !in 200..299) throw serverError(status, String(body))
+        val record = User.from(JSONObject(String(body)))
+        if (user?.id == id) user = record
     }
 
     suspend fun providers(): List<OAuthProvider> = runCatching {
@@ -57,7 +92,7 @@ class Account(private val store: SecureStore) {
     }.getOrDefault(emptyList())
 
     suspend fun signIn(email: String, password: String) =
-        auth("auth-with-password", JSONObject().put("identity", email).put("password", password))
+        signedIn(auth("auth-with-password", JSONObject().put("identity", email).put("password", password)))
 
     /**
      * PocketBase's own OAuth2 flow, as the JS SDK: the provider redirects to fmc.tools, which hands the code to our
@@ -99,8 +134,8 @@ class Account(private val store: SecureStore) {
                     throw ServerError(0, str(R.string.sign_in_interrupted))
                 }
             }
-            auth("auth-with-oauth2", JSONObject().put("provider", provider.name).put("code", code)
-                .put("codeVerifier", provider.codeVerifier).put("redirectURL", REDIRECT))
+            signedIn(auth("auth-with-oauth2", JSONObject().put("provider", provider.name).put("code", code)
+                .put("codeVerifier", provider.codeVerifier).put("redirectURL", REDIRECT)))
         } finally {
             closer.cancel()
         }
@@ -109,7 +144,7 @@ class Account(private val store: SecureStore) {
     /** Deletes the FMC account (PocketBase users.deleteRule lets a user delete themselves). */
     suspend fun deleteAccount() {
         val u = user ?: return
-        http("DELETE", "$FMC/api/collections/users/records/${u.id}", token = token)
+        http("DELETE", api("records/${u.id}"), token = token)
         signOut()
     }
 
@@ -118,13 +153,13 @@ class Account(private val store: SecureStore) {
         user = null
     }
 
-    private fun api(path: String) = "$FMC/api/collections/users/$path"
+    private fun api(path: String) = "$base/api/collections/users/$path"
 
-    private suspend fun auth(path: String, body: JSONObject?) {
-        val r = JSONObject(http("POST", api(path), body ?: JSONObject(), token))
-        val rec = r.getJSONObject("record")
+    private suspend fun auth(path: String, body: JSONObject?) = JSONObject(http("POST", api(path), body ?: JSONObject(), token))
+
+    private fun signedIn(r: JSONObject) {
         token = r.getString("token")
-        user = User(rec.getString("id"), rec.optString("email"), rec.optString("name"), rec.optString("avatar"))
+        user = User.from(r.getJSONObject("record"))
     }
 
     companion object {

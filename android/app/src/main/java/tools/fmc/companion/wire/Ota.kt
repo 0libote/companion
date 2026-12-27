@@ -128,6 +128,20 @@ fun firmwareLine(kind: String, name: String, version: String): String =
     if (kind == "stock") "stock:$version"
     else "$kind:${name.indexOf(" (draft", ignoreCase = true).let { if (it < 0) name else name.substring(0, it) }}"
 
+/** [installed] comes before [version], numbers by value: 1.0.0.73-figos.9 before 1.0.0.73-figos.10. */
+fun olderVersion(installed: String, version: String): Boolean {
+    fun parts(s: String) = Regex("\\d+|\\D+").findAll(s).map { it.value }.toList()
+    val a = parts(installed)
+    val b = parts(version)
+    for ((x, y) in a zip b) {
+        val n = x.toLongOrNull()
+        val m = y.toLongOrNull()
+        val c = if (n != null && m != null) n.compareTo(m) else x.compareTo(y)
+        if (c != 0) return c < 0
+    }
+    return a.size < b.size
+}
+
 /** The bytes per 0x9042 frame every hardware flash so far used; not derived from the MTU. */
 private const val OTA_CHUNK = 224
 

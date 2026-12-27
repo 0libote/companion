@@ -26,11 +26,10 @@ sealed interface Phase {
 /** The app's state, for Compose. Features that need the App Loader show only when `loader` is set. */
 class AppModel(app: Application) : AndroidViewModel(app) {
     val store = SecureStore(app)
-    val account = Account(store)
+    val account = Account(store["token"]) { store["token"] = it }
     private val prefs = app.getSharedPreferences("app", 0)
 
-    var user by mutableStateOf<User?>(null)
-        private set
+    val user get() = account.user
     var providers by mutableStateOf<List<OAuthProvider>>(emptyList())
         private set
     /** The catalog list on screen, as [query] asked for it (Catalog.kt). */
@@ -228,9 +227,35 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { AppUpdate.check() }
         viewModelScope.launch { WatchLink.back.collect { linkCameBack() } }
         viewModelScope.launch {
-            account.restore()
-            user = account.user
-            reload()
+            restore()
+        }
+    }
+
+    /** The account as the server has it now; its likes too when this signed it in or out. */
+    suspend fun restore() {
+        val before = user?.id
+        account.restore()
+        if (user?.id != before) reload()
+    }
+
+    /** Where the Nightly builds switch is going, until the server and the firmware check have answered. */
+    var nightlyTarget by mutableStateOf<Boolean?>(null)
+        private set
+    var nightlyError by mutableStateOf<String?>(null)
+
+    /** Nightly builds on or off for the account, then the firmware check again: its drafts come and go at once. Only the
+     *  list changes, never the watch. */
+    fun setNightly(on: Boolean) = viewModelScope.launch {
+        nightlyTarget = on
+        try {
+            account.setNightly(on)
+            FirmwareModel.refresh(this@AppModel, force = true)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            nightlyError = e.message ?: e.toString()
+        } finally {
+            nightlyTarget = null
         }
     }
 
@@ -319,14 +344,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         signedIn()
     }
 
-    private suspend fun signedIn() {
-        user = account.user
-        reload()
-    }
+    private suspend fun signedIn() = reload()
 
     fun signOut() {
         account.signOut()
-        user = null
         myLikes = emptyMap()
     }
 

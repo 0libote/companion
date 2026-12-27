@@ -89,6 +89,14 @@
     <string name="delete_account_title">अपना FMC खाता हटाएँ?</string>
     <string name="delete_account_text">इससे fmc.tools पर आपका खाता और प्रोफ़ाइल हट जाएँगे। इसे वापस नहीं किया जा सकता।</string>
     <string name="delete_account_failed">खाता हटाया नहीं जा सका</string>
+    <string name="nightly_builds">नाइटली बिल्ड</string>
+    <string name="nightly_footer">रिलीज़ से पहले का फ़र्मवेयर, जो फ़र्मवेयर पेज पर ड्राफ़्ट के रूप में दिखता है। कुछ भी अपने आप इंस्टॉल नहीं होता।</string>
+    <string name="nightly_signed_out">रिलीज़ से पहले का फ़र्मवेयर, जो ड्राफ़्ट के रूप में दिखता है। इसके लिए FMC खाता चाहिए: चालू करने के लिए साइन इन करें।</string>
+    <string name="nightly_moderator">आप मॉडरेटर हैं, इसलिए नाइटली बिल्ड आपको हमेशा मिलते हैं।</string>
+    <string name="nightly_ask_title">नाइटली बिल्ड चालू करें?</string>
+    <string name="nightly_ask_text">नाइटली बिल्ड अपने आप बनते हैं और आम तौर पर सिर्फ़ एमुलेटर में जाँचे जाते हैं। इनसे आपकी घड़ी हमेशा के लिए खराब हो सकती है। इन्हें अपने जोखिम पर इंस्टॉल करें।</string>
+    <string name="nightly_turn_on">चालू करें</string>
+    <string name="nightly_failed">नाइटली बिल्ड की सेटिंग बदली नहीं जा सकी</string>
     <string name="status_updating">अपडेट हो रहा है</string>
     <string name="status_not_connected">कनेक्ट नहीं है</string>
     <string name="status_connecting">कनेक्ट हो रहा है…</string>

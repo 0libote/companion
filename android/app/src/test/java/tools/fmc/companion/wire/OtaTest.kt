@@ -4,8 +4,10 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import org.json.JSONArray
 
 /** ios OtaTests, on the same ota-vectors.json. */
@@ -85,5 +87,13 @@ class OtaTest {
         assertEquals("patched:Patched firmware", firmwareLine("patched", "Patched firmware (Draft)", "1.0.0.73-wp2.17"))
         assertNotEquals(cinder, firmwareLine("patched", "Cinder", "x"), "a kind is a line apart")
         assertNotEquals(firmwareLine("stock", "Stock firmware", "1.0.0.57"), firmwareLine("stock", "Stock firmware", "1.0.0.73"))
+    }
+
+    /** ios OtaTests olderVersions: nightly builds switched off offer no downgrade. */
+    @Test fun olderVersions() {
+        assertTrue(olderVersion("1.0.0.73-figos.9", "1.0.0.73-figos.10"))
+        assertFalse(olderVersion("1.0.0.73-figos.19", "1.0.0.73-figos.18"))
+        assertFalse(olderVersion("1.0.0.73-figos.18", "1.0.0.73-figos.18"))
+        assertTrue(olderVersion("1.0.0.73-cinder", "1.0.0.73-cinder.1"))
     }
 }

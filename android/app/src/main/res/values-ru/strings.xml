@@ -89,6 +89,14 @@
     <string name="delete_account_title">Удалить аккаунт FMC?</string>
     <string name="delete_account_text">Ваш аккаунт и профиль на fmc.tools будут удалены. Это нельзя отменить.</string>
     <string name="delete_account_failed">Не удалось удалить аккаунт</string>
+    <string name="nightly_builds">Ночные сборки</string>
+    <string name="nightly_footer">Прошивки до релиза: на странице «Прошивка» они помечены как черновики. Само ничего не устанавливается.</string>
+    <string name="nightly_signed_out">Прошивки до релиза, помечены как черновики. Нужен аккаунт FMC: войдите, чтобы включить.</string>
+    <string name="nightly_moderator">Вы модератор, поэтому ночные сборки у вас включены всегда.</string>
+    <string name="nightly_ask_title">Включить ночные сборки?</string>
+    <string name="nightly_ask_text">Ночные сборки делаются автоматически и обычно проверены только в эмуляторе. Они могут превратить часы в кирпич. Устанавливайте их на свой страх и риск.</string>
+    <string name="nightly_turn_on">Включить</string>
+    <string name="nightly_failed">Не удалось изменить настройку ночных сборок</string>
     <string name="status_updating">Обновление</string>
     <string name="status_not_connected">Не подключено</string>
     <string name="status_connecting">Подключение…</string>

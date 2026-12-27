@@ -84,6 +84,7 @@ import tools.fmc.companion.wire.firmwareLine
 import tools.fmc.companion.wire.flashFirmware
 import tools.fmc.companion.wire.inspectOtaImage
 import tools.fmc.companion.wire.install
+import tools.fmc.companion.wire.olderVersion
 import tools.fmc.companion.wire.parseHeader
 
 // Firmware: what the watch runs (the patched stub and the App Loader) against what fmc.tools publishes (`firmwares`,
@@ -103,7 +104,7 @@ object FirmwareModel {
     class Note(val version: String, val stub: Long?, val notes: String)
 
     /**
-     * [firmwares]: one per line, newest record first (a moderator's draft over the live one): patched, custom, then
+     * [firmwares]: one per line, newest record first (a draft over the live one): patched, custom, then
      * stock. [loaderPackage]: the store's loader; its header's CRC tells whether the watch has it, and Update installs it.
      */
     class Check(val firmwares: List<Release>, val loader: Release?, val loaderPackage: ByteArray?, val loaderHeader: PackageHeader?)
@@ -145,6 +146,8 @@ object FirmwareModel {
         private set
     var checking by mutableStateOf(false)
         private set
+    /** Bumped by each check: one that answers after a newer one began is dropped. */
+    private var generation = 0
     /** When the last check for updates answered (ms). */
     var checked by mutableStateOf<Long?>(null)
         private set
@@ -194,7 +197,10 @@ object FirmwareModel {
         return state != null && state.loader?.crc != want.crc
     }
 
-    /** The installed line has a newer stub than the watch, or a custom line a newer build of the same stub. */
+    /**
+     * The installed line has a newer stub than the watch, or a custom line a newer build of the same stub. Newer, not
+     * other: with nightly builds off the line's release is older than the draft on the watch, and no update.
+     */
     fun firmwareUpdate(state: LoaderState?): Boolean {
         val fw = firmware?.takeIf { it.kind != "stock" } ?: return false
         if (state == null) return false
@@ -202,7 +208,7 @@ object FirmwareModel {
         if (fw.stub != stub || fw.kind != "custom") return fw.stub > stub
         // installed before the phone kept versions: a newer build when the line has more than one of this stub
         val installed = installedVersion ?: return fw.changelog.count { it.stub == stub } > 1
-        return installed != fw.version
+        return olderVersion(installed, fw.version)
     }
 
     /**
@@ -236,17 +242,23 @@ object FirmwareModel {
 
     fun updates(state: LoaderState?) = (if (loaderUpdate(state)) 1 else 0) + (if (firmwareUpdate(state)) 1 else 0)
 
-    /** [token]: a moderator's sign-in also lists the drafts, as fmc.tools does (fmc_pocketbase's list rule decides). */
-    suspend fun refresh(token: String? = null) {
-        if (checking) return
+    /**
+     * A tester's or moderator's sign-in also lists the drafts, as fmc.tools does (fmc_pocketbase's list rule decides);
+     * the account is read again first, since its role can change on the site. [force]: over a check under way, which
+     * asked with the old role.
+     */
+    suspend fun refresh(model: AppModel, force: Boolean = false) {
+        if (checking && !force) return
+        val mine = ++generation
         checking = true
         try {
+            model.restore()
             fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
             // the watch's own records: a Watch 3 Pro build is never offered to a Watch Pro 2, and the other way round
             val filter = enc("device = '$lastWatchDevice' && (kind = 'patched' || kind = 'custom' || kind = 'stock' || kind = 'loader')")
-            // newest first by creation: a download bumps the live record's `updated`, which hid a moderator's draft
+            // newest first by creation: a download bumps the live record's `updated`, which hid a draft
             val items = JSONObject(http("GET", "$FMC/api/collections/firmwares/records?filter=$filter&sort=-created" +
-                "&fields=id,collectionId,name,kind,version,image,stub,published,changelog", token = token)).getJSONArray("items")
+                "&fields=id,collectionId,name,kind,version,image,stub,published,changelog", token = model.account.token)).getJSONArray("items")
             val records = (0 until items.length()).map(items::getJSONObject)
             fun release(it: JSONObject) = it.optString("kind").let { kind ->
                 Release(kind, firmwareLine(kind, it.optString("name"), it.optString("version")),
@@ -264,15 +276,16 @@ object FirmwareModel {
             }.distinctBy { it.line }
             val loader = records.firstOrNull { it.optString("kind") == "loader" }?.let(::release)
             val pkg = loader?.let { download(it.file) }
+            if (mine != generation) return
             check = Check(firmwares, loader, pkg, pkg?.let(::parseHeader))
             checked = System.currentTimeMillis()
             checkError = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            checkError = str(R.string.fw_check_failed, e.message.toString())
+            if (mine == generation) checkError = str(R.string.fw_check_failed, e.message.toString())
         } finally {
-            checking = false
+            if (mine == generation) checking = false
         }
     }
 
@@ -409,7 +422,7 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
     val state = model.loader
     val connected = model.phase is Phase.Checked
     val update = fm.update
-    LaunchedEffect(Unit) { if (fm.check == null) fm.refresh(model.account.token) }
+    LaunchedEffect(Unit) { if (fm.check == null) fm.refresh(model) }
     // the release the checklist before an install is for
     var preflight by remember { mutableStateOf<FirmwareModel.Release?>(null) }
     var notes by remember { mutableStateOf<List<FirmwareModel.Note>?>(null) }
@@ -548,7 +561,7 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
                 Section(footer = fm.checkError ?: checked?.let {
                     stringResource(R.string.fw_checked, android.text.format.DateUtils.getRelativeTimeSpanString(it).toString())
                 }) {
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !fm.checking && update?.running != true) { scope.launch { fm.refresh(model.account.token) } },
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !fm.checking && update?.running != true) { scope.launch { fm.refresh(model) } },
                         verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.check_for_updates), Modifier.weight(1f))
                         if (fm.checking) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)

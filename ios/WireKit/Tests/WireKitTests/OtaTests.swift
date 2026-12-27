@@ -98,3 +98,11 @@ final class OtaWatch: Link, @unchecked Sendable {
     #expect(firmwareLine(kind: "patched", name: "Cinder", version: "x") != cinder, "a kind is a line apart")
     #expect(firmwareLine(kind: "stock", name: "Stock firmware", version: "1.0.0.57") != firmwareLine(kind: "stock", name: "Stock firmware", version: "1.0.0.73"))
 }
+
+/// A line's release after its draft was installed is no update: nightly builds switched off offer no downgrade.
+@Test func olderVersions() {
+    #expect(olderVersion("1.0.0.73-figos.9", than: "1.0.0.73-figos.10"))
+    #expect(!olderVersion("1.0.0.73-figos.19", than: "1.0.0.73-figos.18"))
+    #expect(!olderVersion("1.0.0.73-figos.18", than: "1.0.0.73-figos.18"))
+    #expect(olderVersion("1.0.0.73-cinder", than: "1.0.0.73-cinder.1"))
+}

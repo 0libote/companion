@@ -95,6 +95,14 @@
     <string name="delete_account_title">Delete your FMC account?</string>
     <string name="delete_account_text">This removes your account and profile on fmc.tools. It can\'t be undone.</string>
     <string name="delete_account_failed">Couldn\'t delete the account</string>
+    <string name="nightly_builds">Nightly builds</string>
+    <string name="nightly_footer">Firmware before its release, listed as drafts on the Firmware page. Nothing installs by itself.</string>
+    <string name="nightly_signed_out">Firmware before its release, listed as drafts. It needs an FMC account: sign in to turn it on.</string>
+    <string name="nightly_moderator">You\'re a moderator, so you always get nightly builds.</string>
+    <string name="nightly_ask_title">Turn on nightly builds?</string>
+    <string name="nightly_ask_text">Nightly builds are made automatically and are usually checked only in the emulator. They can brick your watch. Install them at your own risk.</string>
+    <string name="nightly_turn_on">Turn on</string>
+    <string name="nightly_failed">Couldn\'t change nightly builds</string>
     <string name="status_updating">Updating</string>
     <string name="status_not_connected">Not connected</string>
     <string name="status_connecting">Connecting…</string>
