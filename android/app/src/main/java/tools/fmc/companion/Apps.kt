@@ -380,7 +380,7 @@ object AppOrder {
         if (!unsent || sending || model.loader?.loader == null || model.loader?.figos == true || FirmwareModel.ownLoader) return
         sending = true
         try {
-            if (FirmwareModel.check?.loaderPackage == null) FirmwareModel.refresh(model.account.token)
+            if (FirmwareModel.check?.loaderPackage == null) FirmwareModel.refresh(model)
             val loader = FirmwareModel.check?.loaderPackage
                 ?: return run { status = str(R.string.order_loader_missing) }
             kInstall(context, model, ordered(loader)) {}

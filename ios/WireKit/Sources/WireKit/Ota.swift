@@ -146,6 +146,11 @@ public func firmwareLine(kind: String, name: String, version: String) -> String 
     return "\(kind):\(base)"
 }
 
+/// `installed` comes before `version`, numbers by value: 1.0.0.73-figos.9 before 1.0.0.73-figos.10.
+public func olderVersion(_ installed: String, than version: String) -> Bool {
+    installed.compare(version, options: .numeric) == .orderedAscending
+}
+
 extension StockSession {
     /// The bytes per 0x9042 frame every hardware flash so far used; not derived from the MTU.
     static let otaChunk = 224

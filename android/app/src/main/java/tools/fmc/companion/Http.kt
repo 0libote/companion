@@ -16,6 +16,10 @@ const val FMC = "https://fmc.tools"
 
 class ServerError(val status: Int, message: String) : Exception(message)
 
+/** A refusal from fmc.tools, with PocketBase's own message when it has one. */
+fun serverError(status: Int, body: String) =
+    ServerError(status, runCatching { JSONObject(body).getString("message") }.getOrNull() ?: str(R.string.request_failed, status))
+
 /** One request to fmc.tools; the body as text. A non-2xx reply throws with PocketBase's own message. */
 suspend fun http(method: String, url: String, json: JSONObject? = null, token: String? = null): String =
     withContext(Dispatchers.IO) {
@@ -32,10 +36,7 @@ suspend fun http(method: String, url: String, json: JSONObject? = null, token: S
             }
             val status = c.responseCode
             val body = (if (status in 200..299) c.inputStream else c.errorStream)?.use { String(it.readBytes()) } ?: ""
-            if (status !in 200..299) {
-                val message = runCatching { JSONObject(body).getString("message") }.getOrNull()
-                throw ServerError(status, message ?: str(R.string.request_failed, status))
-            }
+            if (status !in 200..299) throw serverError(status, body)
             body
         } finally {
             c.disconnect()

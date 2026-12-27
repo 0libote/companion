@@ -64,6 +64,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -887,7 +889,7 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
             }
             item {
                 // updates are checked right after each connect: the Firmware row shows them
-                LaunchedEffect(model.phase) { if (model.phase is Phase.Checked) FirmwareModel.refresh(model.account.token) }
+                LaunchedEffect(model.phase) { if (model.phase is Phase.Checked) FirmwareModel.refresh(model) }
                 Section {
                     // figOS replaces the stock launcher and its cards
                     if (model.phase is Phase.Checked && model.loader?.figos != true) {
@@ -948,6 +950,7 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
                     }
                 }
             }
+            item { NightlySection(model, signIn) }
         }
     }
     if (deleting) AlertDialog(
@@ -965,6 +968,46 @@ fun WatchScreen(model: AppModel, nav: Nav, signIn: () -> Unit) {
     deleteError?.let {
         AlertDialog(onDismissRequest = { deleteError = null }, title = { Text(stringResource(R.string.delete_account_failed)) },
             text = { Text(it) }, confirmButton = { TextButton({ deleteError = null }) { Text(stringResource(R.string.ok)) } })
+    }
+}
+
+/** Nightly builds: firmware drafts, which the server lists to accounts that asked for them ([User.nightly]). */
+@Composable
+private fun NightlySection(model: AppModel, signIn: () -> Unit) {
+    var asking by remember { mutableStateOf(false) }
+    val user = model.user
+    Section(footer = stringResource(when {
+        user == null -> R.string.nightly_signed_out
+        user.isModerator -> R.string.nightly_moderator
+        else -> R.string.nightly_footer
+    })) {
+        if (user == null) Row(Modifier.fillMaxWidth().clickable(onClick = signIn), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(stringResource(R.string.nightly_builds), Modifier.weight(1f))
+            Text(stringResource(R.string.sign_in), color = Fmc.secondary)
+            Text("›", color = Fmc.secondary)
+        } else {
+            val on = asking || (model.nightlyTarget ?: user.nightly)
+            val enabled = !user.isModerator && model.nightlyTarget == null
+            Row(Modifier.fillMaxWidth().toggleable(on, enabled, Role.Switch) { if (it) asking = true else model.setNightly(false) },
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.nightly_builds), Modifier.weight(1f))
+                Switch(on, null, enabled = enabled)
+            }
+        }
+    }
+    if (asking) AlertDialog(
+        onDismissRequest = { asking = false },
+        title = { Text(stringResource(R.string.nightly_ask_title)) },
+        text = { Text(stringResource(R.string.nightly_ask_text)) },
+        confirmButton = {
+            TextButton({ asking = false; model.setNightly(true) }) { Text(stringResource(R.string.nightly_turn_on), color = Fmc.danger) }
+        },
+        dismissButton = { TextButton({ asking = false }) { Text(stringResource(R.string.cancel)) } },
+    )
+    model.nightlyError?.let {
+        AlertDialog(onDismissRequest = { model.nightlyError = null }, title = { Text(stringResource(R.string.nightly_failed)) },
+            text = { Text(it) }, confirmButton = { TextButton({ model.nightlyError = null }) { Text(stringResource(R.string.ok)) } })
     }
 }
 

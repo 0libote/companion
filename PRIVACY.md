@@ -1,6 +1,6 @@
 # FMC Companion privacy policy
 
-Last updated: December 26, 2026
+Last updated: December 28, 2026
 
 FMC Companion (iOS and Android) installs watch faces, firmware and apps on the CMF Watch Pro 2 and passes data
 between the phone and the apps on the watch. It has no ads and no tracking, and it doesn't sell or share your data.
@@ -37,7 +37,8 @@ It counts anonymous usage events (see below).
 ## What leaves the phone
 
 - **fmc.tools.** The catalog of watch faces, apps and firmware comes from fmc.tools. If you sign in, your fmc.tools
-  account (email, name, avatar) and your likes are handled by fmc.tools under its own terms.
+  account (email, name, avatar, whether nightly builds are on) and your likes are handled by fmc.tools under its own
+  terms.
 - **Weather and town.** When you allow a watch app to use location or weather, the phone's location is used to get
   the weather and the town's name. On iOS this goes through Apple's WeatherKit and geocoder; on Android, through
   Open-Meteo (location rounded to about 1 km) and the system's geocoder. The watch gets only the town and the

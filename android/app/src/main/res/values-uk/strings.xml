@@ -89,6 +89,14 @@
     <string name="delete_account_title">Видалити обліковий запис FMC?</string>
     <string name="delete_account_text">Ваш обліковий запис і профіль на fmc.tools буде видалено. Це не можна скасувати.</string>
     <string name="delete_account_failed">Не вдалося видалити обліковий запис</string>
+    <string name="nightly_builds">Нічні збірки</string>
+    <string name="nightly_footer">Прошивки до релізу: на сторінці «Прошивка» вони позначені як чернетки. Само нічого не встановлюється.</string>
+    <string name="nightly_signed_out">Прошивки до релізу, позначені як чернетки. Потрібен обліковий запис FMC: увійдіть, щоб увімкнути.</string>
+    <string name="nightly_moderator">Ви модератор, тому нічні збірки у вас увімкнені завжди.</string>
+    <string name="nightly_ask_title">Увімкнути нічні збірки?</string>
+    <string name="nightly_ask_text">Нічні збірки створюються автоматично й зазвичай перевірені лише в емуляторі. Вони можуть перетворити годинник на цеглину. Установлюйте їх на власний ризик.</string>
+    <string name="nightly_turn_on">Увімкнути</string>
+    <string name="nightly_failed">Не вдалося змінити налаштування нічних збірок</string>
     <string name="status_updating">Оновлення</string>
     <string name="status_not_connected">Не підключено</string>
     <string name="status_connecting">Підключення…</string>

@@ -13,6 +13,12 @@ struct User: Decodable, Equatable {
     var email: String
     var name: String
     var avatar: String?
+    /// `users.role`: "" (ordinary), "tester" or "moderator". The server lists the drafts to the last two.
+    var role: String?
+
+    var isModerator: Bool { role == "moderator" }
+    /// Nightly builds (drafts) are listed for this account.
+    var nightly: Bool { role == "tester" || isModerator }
 
     var avatarURL: URL? {
         avatar.flatMap { $0.isEmpty ? nil : URL(string: "https://fmc.tools/api/files/users/\(id)/\($0)?thumb=100x100") }
@@ -53,16 +59,35 @@ struct OAuthProvider: Decodable, Identifiable {
         token = Keychain.get("token")
     }
 
-    /// Checks the stored token and renews it; a rejected one signs out.
+    /// Checks the stored token, renews it and reads the account again (its role can change on the site); a rejected
+    /// one signs out. At launch and with every firmware check.
     func restore() async {
-        guard token != nil else { return }
+        guard let sent = token else { return }
         do {
-            try await auth("auth-refresh", body: nil)
+            let reply = try await auth("auth-refresh", body: nil)
+            // signed out, or in as someone else, meanwhile: that stands
+            guard token != nil, user == nil || user?.id == reply.record.id else { return }
+            signedIn(reply)
         } catch AccountError.server(let status, _) where status == 401 || status == 403 || status == 404 {
-            signOut()
+            if token == sent { signOut() }
         } catch {
-            // offline: keep the token, try again on the next launch
+            // offline: keep the token, try again on the next launch or check
         }
+    }
+
+    /// The account's own opt-in to nightly builds, the field fmc.tools/nightly sets too. The server takes it from
+    /// anyone but a moderator, who has them anyway.
+    func setNightly(_ on: Bool) async throws {
+        guard let id = user?.id else { return }
+        var r = URLRequest(url: api("records/\(id)"))
+        r.httpMethod = "PATCH"
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        authorize(&r)
+        r.httpBody = try JSONEncoder().encode(["role": on ? "tester" : ""])
+        let (data, response) = try await URLSession.shared.data(for: r)
+        try check(response, data)
+        let record = try JSONDecoder().decode(User.self, from: data)
+        if user?.id == id { user = record }
     }
 
     /// OAuth2 providers on the server. App Store 4.8: no third-party login without Sign in with Apple,
@@ -79,7 +104,7 @@ struct OAuthProvider: Decodable, Identifiable {
     }
 
     func signIn(email: String, password: String) async throws {
-        try await auth("auth-with-password", body: ["identity": email, "password": password])
+        signedIn(try await auth("auth-with-password", body: ["identity": email, "password": password]))
     }
 
     /// PocketBase's own OAuth2 flow, as the JS SDK: the provider redirects to fmc.tools, which hands
@@ -118,9 +143,9 @@ struct OAuthProvider: Decodable, Identifiable {
                         throw AccountError.server(0, r.error.map { "\(provider.displayName): \($0)" } ?? String(localized: "Sign-in failed"))
                     }
                     web?.cancel()
-                    try await auth("auth-with-oauth2", body: ["provider": provider.name, "code": code,
-                                                              "codeVerifier": provider.codeVerifier,
-                                                              "redirectURL": Self.redirect.absoluteString])
+                    signedIn(try await auth("auth-with-oauth2", body: ["provider": provider.name, "code": code,
+                                                                       "codeVerifier": provider.codeVerifier,
+                                                                       "redirectURL": Self.redirect.absoluteString]))
                     return
                 default: continue
                 }
@@ -165,7 +190,7 @@ struct OAuthProvider: Decodable, Identifiable {
         try check(response, data)
     }
 
-    private func auth(_ path: String, body: [String: String]?) async throws {
+    private func auth(_ path: String, body: [String: String]?) async throws -> AuthReply {
         var r = URLRequest(url: api(path))
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -173,7 +198,10 @@ struct OAuthProvider: Decodable, Identifiable {
         r.httpBody = try JSONEncoder().encode(body ?? [:])
         let (data, response) = try await URLSession.shared.data(for: r)
         try check(response, data)
-        let reply = try JSONDecoder().decode(AuthReply.self, from: data)
+        return try JSONDecoder().decode(AuthReply.self, from: data)
+    }
+
+    private func signedIn(_ reply: AuthReply) {
         token = reply.token
         user = reply.record
     }

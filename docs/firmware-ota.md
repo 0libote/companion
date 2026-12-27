@@ -19,7 +19,7 @@ data is refused (`agps` per board in ota-image.ts `BOARDS`, `boardAgps` / `BOARD
 
 The page lists one release per line of the watch's model: `patched` (FMC), `custom` (Cinder, from cmf-watch-sdk) and
 each `stock` version, newest version first. A line is `firmwareLine` (WireKit `Ota.swift`, Android `wire/Ota.kt`): the
-kind and the name up to " (draft", so a moderator's "Cinder (draft 1c1951c)" is the newest record of "Cinder", and a
+kind and the name up to " (draft", so the draft "Cinder (draft 1c1951c)" is the newest record of "Cinder", and a
 second custom firmware with its own name is a line of its own. A draft that names itself otherwise starts a new line.
 Each stock record is its own line: they are versions to go back to. Records without an image offer nothing.
 
@@ -29,6 +29,20 @@ without one it is the patched line. Update and the Watch tab's badge come only f
 an update for an FMC watch; every other line has Install. A move to custom firmware warns that it hides most stock apps;
 a move to stock or a lower stub carries fmc.tools' rollbackRisk text. After a flash the app waits for exactly the sent
 stub (none for stock), since a move from Cinder to FMC goes down.
+
+### Nightly builds
+
+fmc-release CI uploads each new build as a draft (`published = false`). fmc_pocketbase's list rule shows drafts only to
+accounts whose `users.role` is `tester` or `moderator`; the app sends the account's token and marks what it gets as a
+draft, and never filters or grants anything itself. The Nightly builds switch (Watch tab, under the account; the same
+field as fmc.tools/nightly) is `PATCH users/records/<own id>` with `{"role": "tester"}` or `{"role": ""}`, which the
+server takes from anyone but a moderator (fmc_pocketbase migration `1756300000_tester_optin.js`). Turning it on asks
+first. After it the firmware check runs again, over one under way; every check reads the account first, since the role
+can change on the site.
+
+Switching it off changes only the list. A custom line's builds share a stub, so Update compares versions
+(`olderVersion`): the release before the draft on the watch is no update. The App Loader has no such check: the watch
+reports only its CRC, so after a draft loader the released one shows as an update.
 
 Release notes come from `firmwares.changelog` (fmc_pocketbase migration `1755300000_firmware_changelog.js`):
 `[{version, stub?, notes}]`, newest first. The update's card shows their first lines and More; an Other Firmware row
