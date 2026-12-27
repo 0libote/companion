@@ -50,8 +50,6 @@ struct RPCVectors: Decodable {
         let `in`: In; let hex: String
     }
     struct Audio: Decodable {
-        struct NoteMode: Decodable { let operation, start, append, finish, pending: String }
-        let noteMode: NoteMode
         struct Adpcm: Decodable { let note: String; let pcm: String; let block: String; let decoded: String }
         struct Wav: Decodable { let note: String; let pcm: String; let wav: String }
         struct Multipart: Decodable { let note: String; let model: String; let boundary: String; let wav: String; let body: String }

@@ -155,7 +155,7 @@ public struct SpeechSnapshot: Sendable {
     /// A new stream/operation; drops the package's previous open stream and result.
     public func start(_ package: String, requestId: UInt8) -> Data {
         work.removeValue(forKey: package)?.cancel()
-        let operation = Data(UUID().uuid)
+        let operation = withUnsafeBytes(of: UUID().uuid) { Data($0) }
         open[package] = Open(requestId: requestId, operation: operation, blocks: [], samples: 0)
         results[package] = State(operation: operation)
         return operation
