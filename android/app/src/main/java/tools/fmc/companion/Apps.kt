@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import android.content.ComponentName
 import android.content.Intent
@@ -36,7 +37,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -447,17 +458,47 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
         Bar(stringResource(R.string.apps)) {
             // a .wp2app from the phone's files, for app developers: no store, no computer link to the watch
             val file = AppUpdates.fromFile
+            val busy = model.isChecking || model.installing || file != null || AppUpdates.progress.isNotEmpty() || AppUpdates.queued.isNotEmpty()
             if (file != null) CircularProgressIndicator({ (AppUpdates.progress[file] ?: 0.0).toFloat() },
                 Modifier.padding(12.dp).size(22.dp), strokeWidth = 2.dp)
-            else if (!showAll && !editing && model.loader != null) IconButton({ pick.launch(arrayOf("*/*")) }) {
+            else if (!showAll && !editing && loader != null) IconButton({ pick.launch(arrayOf("*/*")) }) {
                 Icon(Icons.Default.Add, stringResource(R.string.install_from_file))
             }
-            if (!showAll && all.size > 1 && model.loader?.figos != true) TextButton({
+            if (!showAll && !editing && loader != null) IconButton(connect, enabled = !busy) {
+                if (model.isChecking) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Default.Refresh, stringResource(R.string.sync_from_watch))
+            }
+            if (!showAll && all.size > 1 && loader?.figos != true) TextButton({
                 if (editing) scope.launch { AppOrder.send(context, model) }
                 editing = !editing
             }) { Text(if (editing) stringResource(R.string.done) else stringResource(R.string.edit)) }
         }
-        LazyColumn {
+        val listState = rememberLazyListState()
+        val itemHeights = rememberSaveable(
+            saver = androidx.compose.runtime.saveable.Saver(
+                save = { map -> IntArray(map.size * 2).also { arr -> var j = 0; map.forEach { (k, v) -> arr[j++] = k; arr[j++] = v } } },
+                restore = { arr -> mutableStateMapOf<Int, Int>().apply { for (j in arr.indices step 2) put(arr[j], arr[j + 1]) } },
+            )
+        ) { mutableStateMapOf<Int, Int>() }
+        LaunchedEffect(listState) {
+            snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index to it.size } }
+                .collect { visible -> visible.forEach { (i, size) -> itemHeights[i] = size } }
+        }
+        val showBackToTop by remember {
+            derivedStateOf {
+                val info = listState.layoutInfo
+                val half = info.viewportSize.height / 2
+                if (!showAll || half <= 0) return@derivedStateOf false
+                val avg = if (info.visibleItemsInfo.isEmpty()) 0 else info.visibleItemsInfo.sumOf { it.size } / info.visibleItemsInfo.size
+                var scrolled = listState.firstVisibleItemScrollOffset
+                for (i in 0 until listState.firstVisibleItemIndex) {
+                    scrolled += itemHeights[i] ?: avg
+                }
+                scrolled > half
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             item {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
                     listOf(stringResource(R.string.installed), stringResource(R.string.tab_store)).forEachIndexed { i, label ->
@@ -560,6 +601,23 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
                     Text(if (showAll) stringResource(R.string.store_load_failed) else stringResource(R.string.no_results, query.trim()), color = Fmc.secondary, textAlign = TextAlign.Center)
                 }
             }
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showBackToTop,
+            enter = fadeIn() + scaleIn(),
+            exit = fadeOut() + scaleOut(),
+            modifier = Modifier.align(Alignment.BottomEnd).zIndex(1f).padding(end = 20.dp, bottom = 16.dp),
+        ) {
+            SmallFloatingActionButton(
+                onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                modifier = Modifier.size(48.dp),
+                shape = CircleShape,
+                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.primary,
+            ) {
+                Icon(Icons.Default.KeyboardArrowUp, stringResource(R.string.back_to_top), Modifier.size(28.dp))
+            }
+        }
         }
     }
 }

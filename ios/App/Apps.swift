@@ -593,6 +593,8 @@ struct AppsView: View {
     @State private var filter = StoreFilter()
     /// the app a swipe asked to delete, till the dialog answers
     @State private var deleting: WatchApp?
+    @State private var topOriginY: CGFloat?
+    @State private var showBackToTop = false
 
     var body: some View {
         // Installed is the watch's list: nothing until it is read, not the apps that only asked for something
@@ -603,34 +605,72 @@ struct AppsView: View {
         let loading = all.isEmpty && (showAll ? !StoreApps.shared.loaded : watch.isChecking)
         // the Store goes edge to edge: an inset grouped List clips its rows to the inset
         let storefront = showAll && !loading
-        List {
-            Section {
-                Picker("Show", selection: $showAll) {
-                    Text("Installed").tag(false)
-                    Text("Store").tag(true)
+        GeometryReader { outer in
+            ScrollViewReader { proxy in
+                List {
+                    Section {
+                        Picker("Show", selection: $showAll) {
+                            Text("Installed").tag(false)
+                            Text("Store").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, storefront ? 20 : 0)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .background {
+                            GeometryReader { geo in
+                                let minY = geo.frame(in: .named("appsList")).minY
+                                Color.clear
+                                    .onAppear { if topOriginY == nil { topOriginY = minY } }
+                                    .onChange(of: minY) { _, newY in
+                                        if topOriginY == nil { topOriginY = newY }
+                                        if let origin = topOriginY {
+                                            showBackToTop = (origin - newY) > outer.size.height * 0.5
+                                        }
+                                    }
+                            }
+                        }
+                    }
+                    .id("top")
+                    if loading {
+                        placeholders
+                    } else if showAll {
+                        if !all.isEmpty { StoreHome(apps: all, query: query, filter: $filter) }
+                    } else {
+                        if query.isEmpty, !editMode.isEditing { hero(loader, all) }
+                        if !editMode.isEditing { requests }
+                        installed(apps)
+                    }
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, storefront ? 20 : 0)
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
-            }
-            if loading {
-                placeholders
-            } else if showAll {
-                if !all.isEmpty { StoreHome(apps: all, query: query, filter: $filter) }
-            } else {
-                if query.isEmpty, !editMode.isEditing { hero(loader, all) }
-                if !editMode.isEditing { requests }
-                installed(apps)
-            }
-        }
-        .contentMargins(.horizontal, storefront ? 0 : nil, for: .scrollContent)
-        .listSectionSpacing(storefront ? .custom(0) : .default)
-        .overlay {
-            if showAll, all.isEmpty, !loading {
-                ContentUnavailableView("No apps", systemImage: "square.grid.2x2", description: Text("Couldn't load the FMC store."))
-            } else if !showAll, !query.isEmpty, apps.isEmpty, !loading {
-                ContentUnavailableView.search(text: query)
+                .coordinateSpace(name: "appsList")
+                .contentMargins(.horizontal, storefront ? 0 : nil, for: .scrollContent)
+                .listSectionSpacing(storefront ? .custom(0) : .default)
+                .overlay {
+                    if showAll, all.isEmpty, !loading {
+                        ContentUnavailableView("No apps", systemImage: "square.grid.2x2", description: Text("Couldn't load the FMC store."))
+                    } else if !showAll, !query.isEmpty, apps.isEmpty, !loading {
+                        ContentUnavailableView.search(text: query)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if showAll, showBackToTop {
+                        Button {
+                            withAnimation { proxy.scrollTo("top", anchor: .top) }
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(Color.fmcAccent)
+                                .frame(width: 53, height: 53)
+                                .background(Color(.systemGray5), in: .circle)
+                                .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+                        }
+                        .accessibilityLabel("Back to top")
+                        .padding(.trailing, 20)
+                        .padding(.bottom, 16)
+                        .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: showBackToTop)
             }
         }
         .navigationTitle("Apps")
@@ -638,13 +678,23 @@ struct AppsView: View {
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: showAll ? Text("Search the Store") : Text("Search"))
         .toolbar {
             // a .wp2app from Files, for app developers: no store, no computer link to the watch
-            if let file = AppUpdates.shared.fromFile {
-                ToolbarItem(placement: .topBarLeading) {
-                    ProgressRing(value: AppUpdates.shared.progress[file]).frame(width: 24, height: 24)
-                }
-            } else if !showAll, !editMode.isEditing, watch.loader != nil {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Install from File", systemImage: "plus") { picking = true }
+            if !showAll, !editMode.isEditing, loader != nil {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    if let file = AppUpdates.shared.fromFile {
+                        ProgressRing(value: AppUpdates.shared.progress[file]).frame(width: 24, height: 24)
+                    } else {
+                        Button("Install from File", systemImage: "plus") { picking = true }
+                    }
+                    Button {
+                        Task { await watch.check() }
+                    } label: {
+                        if watch.isChecking {
+                            ProgressView()
+                        } else {
+                            Label("Sync from Watch", systemImage: "arrow.clockwise")
+                        }
+                    }
+                    .disabled(watch.isChecking || watch.installing || !AppUpdates.shared.progress.isEmpty || !AppUpdates.shared.queued.isEmpty)
                 }
             }
             // the order rides in the App Loader, which figOS doesn't have
@@ -660,7 +710,10 @@ struct AppsView: View {
             }
         } message: { _ in Text("Its data on the watch goes too.") }
         .environment(\.editMode, $editMode)
-        .onChange(of: showAll) { editMode = .inactive }
+        .onChange(of: showAll) {
+            editMode = .inactive
+            if !showAll { showBackToTop = false }
+        }
         .onChange(of: editMode.isEditing) { _, editing in
             if !editing { Task { await AppOrder.shared.send(watch) } }
         }
