@@ -250,14 +250,46 @@ func versionText(_ v: UInt32) -> String { v >= 1024 ? "\(v >> 20).\(v >> 10 & 10
     /// Package → its settings page's HTML, for the ones that have one.
     private(set) var settingsPages: [String: String] = [:]
 
-    private(set) var bundledPages = UserDefaults.standard.dictionary(forKey: "bundled-pages") as? [String: String] ?? [:]
-
-    func savePage(_ page: String?, for name: String) {
-        bundledPages[name] = page
-        UserDefaults.standard.set(bundledPages, forKey: "bundled-pages")
+    struct SavedPage: Codable, Hashable {
+        let version, crc: UInt32
+        let html: String
     }
 
-    func page(_ name: String) -> String? { bundledPages[name] ?? settingsPages[name] }
+    private(set) var bundledPages: [String: SavedPage] = [:]
+    private let defaults: UserDefaults
+    private var pagesKey = ""
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        selectWatch(defaults.string(forKey: "watch"))
+    }
+
+    func selectWatch(_ id: String?) {
+        let key = "app-pages-" + (id ?? "")
+        guard key != pagesKey else { return }
+        pagesKey = key
+        bundledPages = defaults.data(forKey: key).flatMap {
+            try? JSONDecoder().decode([String: SavedPage].self, from: $0)
+        } ?? [:]
+    }
+
+    func savePage(_ page: String?, for name: String, header: PackageHeader? = nil) {
+        let saved = header.flatMap { h in page.map { SavedPage(version: h.version, crc: h.crc, html: $0) } }
+        guard bundledPages[name] != saved else { return }
+        bundledPages[name] = saved
+        defaults.set(try? JSONEncoder().encode(bundledPages), forKey: pagesKey)
+    }
+
+    // A successful watch read can reveal a removal or a build installed elsewhere.
+    func reconcilePages(_ installed: [PackageHeader]) {
+        for (name, page) in bundledPages where !installed.contains(where: {
+            $0.name == name && $0.version == page.version && $0.crc == page.crc
+        }) { savePage(nil, for: name) }
+    }
+
+    func page(_ name: String) -> String? { bundledPages[name]?.html ?? settingsPages[name] }
+
+    func storePageNames(_ names: [String]) -> [String] { names.filter { bundledPages[$0] == nil } }
 
     /// Reads the app's settings page again (GitHub's 5 min cache aside); offline keeps the one from before.
     func loadSettingsPage(_ package: String) async {
@@ -392,6 +424,7 @@ struct AppsTab: View {
                         let name = String(value.dropFirst(9))
                         SettingsPage(package: name, html: StoreApps.shared.page(name) ?? "",
                                      local: StoreApps.shared.bundledPages[name] != nil)
+                            .id(StoreApps.shared.bundledPages[name])
                             .ignoresSafeArea(.container, edges: .bottom)
                             .navigationTitle("Settings")
                             .navigationBarTitleDisplayMode(.inline)
@@ -488,7 +521,7 @@ struct AppsTab: View {
                     return
                 }
                 let id = try await FirmwareModel.installFigos(pkg) { p in Task { @MainActor in self.progress[name] = p } }
-                StoreApps.shared.savePage(page, for: id)
+                StoreApps.shared.savePage(nil, for: id)
                 DevLog.shared.log("\(id) installed on figOS")
                 if let slug { Analytics.track("app_installed", ["app": slug]) }
                 await watch.check()
@@ -504,7 +537,7 @@ struct AppsTab: View {
                 return
             }
             try await FirmwareModel.install(pkg) { p in Task { @MainActor in self.progress[name] = p } }
-            StoreApps.shared.savePage(page, for: name)
+            StoreApps.shared.savePage(page, for: name, header: parseHeader(pkg))
             DevLog.shared.log("\(name) installed")
             if let slug { Analytics.track("app_installed", ["app": slug]) }
             await watch.check()
@@ -706,6 +739,11 @@ struct AppsView: View {
                             if loader != nil {
                                 Button("Install from File") { previewing = false; picking = true }
                             }
+                            if loader == nil {
+                                ForEach(StoreApps.shared.bundledPages.keys.sorted(), id: \.self) { name in
+                                    Button { push("settings:\(name)") } label: { Label(name, systemImage: "gearshape") }
+                                }
+                            }
                             Button("Preview Settings") { previewing = true; picking = true }
                         } label: { Label("Install from File", systemImage: "plus") }
                     }
@@ -758,7 +796,7 @@ struct AppsView: View {
         }
         .task { await StoreApps.shared.load() }
         // which of the installed apps have a settings page: their rows get the gear
-        .task(id: StoreApps.shared.loaded ? WatchApp.onWatch(loader).map(\.name) : []) {
+        .task(id: StoreApps.shared.loaded ? StoreApps.shared.storePageNames(WatchApp.onWatch(loader).map(\.name)) : []) {
             await withTaskGroup(of: Void.self) { group in
                 guard StoreApps.shared.loaded else { return }
                 for app in WatchApp.onWatch(watch.listedLoader) {
@@ -1035,7 +1073,7 @@ struct AppView: View {
                 }
             }
         }
-        .task {
+        .task(id: StoreApps.shared.bundledPages[name] == nil) {
             await StoreApps.shared.load()
             if !store { await StoreApps.shared.loadSettingsPage(name) }
         }

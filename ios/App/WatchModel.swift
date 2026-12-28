@@ -47,6 +47,8 @@ import WireKit
         phase = .checking
         do {
             let state = try await read()
+            StoreApps.shared.selectWatch(AppOrder.shared.watch)
+            if let state { StoreApps.shared.reconcilePages(state.figos ? [] : Array(state.apps.values)) }
             phase = .checked(state)
             runsFigos = state?.figos == true
             UserDefaults.standard.set(runsFigos, forKey: "runs-figos")

@@ -208,6 +208,31 @@ fun Grants.asks(model: AppModel): List<Pair<String, String>> {
     return pending().filter { (pkg, _) -> (StoreApps.listing(pkg)?.figos == true || on.any { it.id == pkg }) == model.runsFigos }
 }
 
+/** One watch's settings files. The version and image CRC are in the header the watch reports. */
+internal class LocalPages(saved: Map<String, *>, private val write: (String, String?) -> Unit) {
+    private val pages = mutableStateMapOf<String, String>().apply {
+        saved.forEach { (pkg, page) -> if (page is String) put(pkg, page) }
+    }
+    val names get() = pages.keys.sorted()
+    fun html(pkg: String) = pages[pkg]?.substringAfter('|')
+    fun storePageNames(names: List<String>) = names.filter { it !in pages }
+
+    private fun prefix(header: PackageHeader) = "${header.version}:${header.crc}|"
+
+    fun replace(pkg: String, html: String?, header: PackageHeader? = null) {
+        val page = if (html != null && header != null) prefix(header) + html else null
+        if (pages[pkg] == page) return
+        write(pkg, page)
+        if (page == null) pages.remove(pkg) else pages[pkg] = page
+    }
+
+    fun reconcile(installed: Collection<PackageHeader>) {
+        for ((pkg, page) in pages.toMap()) {
+            if (installed.none { it.name == pkg && page.startsWith(prefix(it)) }) replace(pkg, null)
+        }
+    }
+}
+
 object StoreApps {
     class Listing(val id: String, val slug: String, val name: String, val icon: String?, val pkg: String?,
                   val summary: String = "", val description: String = "", val author: String = "", val version: String = "",
@@ -238,23 +263,25 @@ object StoreApps {
     fun listing(pkg: String) = byKey[pkg.lowercase()]
     fun latest(pkg: String) = listing(pkg)?.let { headers[it.slug] }
 
-    private val local by lazy { appContext.getSharedPreferences("app-pages", Context.MODE_PRIVATE) }
-    private val bundled by lazy {
-        mutableStateMapOf<String, String>().apply { local.all.forEach { (pkg, html) -> if (html is String) put(pkg, html) } }
-    }
     private val settingsPages = mutableStateMapOf<String, String>()
-
-    fun bundledPage(pkg: String) = bundled[pkg]
-    fun settingsPage(pkg: String) = bundled[pkg] ?: settingsPages[pkg]
-
-    fun replacePage(pkg: String, html: String?) {
-        local.edit().putString(pkg, html).apply()
-        if (html == null) bundled.remove(pkg) else bundled[pkg] = html
+    private fun watchKey() = appContext.getSharedPreferences("app", 0).getString("watch", "")
+    private fun pagesForWatch(id: String?) = appContext.getSharedPreferences("app-pages-$id", Context.MODE_PRIVATE).let { prefs ->
+        LocalPages(prefs.all) { pkg, page -> prefs.edit().putString(pkg, page).apply() }
     }
+    private val current by lazy { mutableStateOf(watchKey().let { it to pagesForWatch(it) }) }
+    internal val bundled get() = current.value.second
+
+    fun reconcilePages(loader: LoaderState?) {
+        val id = watchKey()
+        if (current.value.first != id) current.value = id to pagesForWatch(id)
+        if (loader != null) bundled.reconcile(if (loader.figos) emptyList() else loader.apps.values)
+    }
+
+    fun settingsPage(pkg: String) = bundled.html(pkg) ?: settingsPages[pkg]
 
     /** Reads the app's settings page again; offline keeps the one from before. */
     suspend fun loadSettingsPage(pkg: String) {
-        if (pkg in bundled) return
+        if (bundled.html(pkg) != null) return
         val l = listing(pkg) ?: return
         try {
             settingsPages[pkg] = http("GET", settingsPageUrl(l.slug, l.figos))
@@ -458,7 +485,7 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
     val apps = all.filter { it.matches(query) }
     // which of the installed apps have a settings page: their rows get the gear
     val installed = WatchApp.all(loader, grants).filter { it.slot != null }.map { it.name }
-    LaunchedEffect(StoreApps.loaded, installed) {
+    LaunchedEffect(StoreApps.loaded, StoreApps.bundled.storePageNames(installed)) {
         if (StoreApps.loaded) installed.forEach { launch { StoreApps.loadSettingsPage(it) } }
     }
     // first load: placeholder rows; a refresh keeps the rows it has
@@ -495,6 +522,10 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
                 DropdownMenu(menu, { menu = false }) {
                     if (loader != null) DropdownMenuItem({ Text(stringResource(R.string.install_from_file)) },
                         { menu = false; pick.launch(arrayOf("*/*")) })
+                    if (loader == null) StoreApps.bundled.names.forEach { name ->
+                        DropdownMenuItem({ Text(name) }, { menu = false; open("settings:$name") },
+                            leadingIcon = { Icon(Icons.Default.Settings, stringResource(R.string.settings)) })
+                    }
                     DropdownMenuItem({ Text(stringResource(R.string.preview_settings)) },
                         { menu = false; previewFile.launch(arrayOf("*/*")) })
                 }
@@ -760,7 +791,7 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
     }
     // "settings:<name>": the app's own settings page
     if (value.startsWith("settings:")) return value.removePrefix("settings:").let {
-        val local = StoreApps.bundledPage(it)
+        val local = StoreApps.bundled.html(it)
         SettingsPageScreen(it, local ?: StoreApps.settingsPage(it).orEmpty(), back, bundled = local != null)
     }
     // Per-app transcription settings live outside the store routes.
@@ -770,7 +801,7 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
     val name = value.removePrefix("store:")
     val context = LocalContext.current
     val grants = liveGrants()
-    LaunchedEffect(Unit) {
+    LaunchedEffect(name, StoreApps.bundled.html(name) == null) {
         StoreApps.load()
         if (!store) StoreApps.loadSettingsPage(name)
     }
@@ -1104,7 +1135,7 @@ object AppUpdates {
             if (!figos && lastWatchDevice !in packageDevices(pkg)) { error = Failure(failed, str(R.string.app_other_watch, title)); return }
             if (figos) figosInstall(context, model, pkg, header!!.name) { progress[name] = it }
             else kInstall(context, model, pkg) { progress[name] = it }
-            StoreApps.replacePage(name, html)
+            StoreApps.bundled.replace(name, html, header)
             DevLog.log(context, "$name installed")
             slug?.let { Analytics.track("app_installed", mapOf("app" to it)) }
             model.check()
@@ -1136,7 +1167,7 @@ object AppUpdates {
             DevLog.log(context, "$name removed from slot $slot")
             Analytics.track("app_removed", mapOf("app" to name))
             // as phones do on uninstall: a reinstall asks again
-            StoreApps.replacePage(name, null)
+            StoreApps.bundled.replace(name, null)
             Grants(context).reset(name)
             appStorage(context).clear(name) // its data on the phone goes with it; Reset permissions keeps it
             model.check()

@@ -1,6 +1,7 @@
 package tools.fmc.companion
 
 import tools.fmc.companion.wire.KeyValueStore
+import tools.fmc.companion.wire.PackageHeader
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -10,6 +11,27 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PageValuesTest {
+    @Test fun pageBelongsToTheInstalledBuild() {
+        val header = PackageHeader(0, "timer", 1, 10)
+        val saved = mutableMapOf<String, String?>()
+        fun reopen() = LocalPages(saved) { name, page -> saved[name] = page }
+        val names = listOf("timer")
+        val first = reopen()
+        first.replace("timer", "a|b", header)
+        assertTrue(first.storePageNames(names).isEmpty())
+        val offline = reopen()
+        assertEquals("a|b", offline.html("timer"))
+        offline.reconcile(listOf(header))
+        assertEquals("a|b", offline.html("timer"))
+        offline.replace("timer", null)
+        assertEquals(names, offline.storePageNames(names))
+        for (apps in listOf(emptyList(), listOf(header.copy(crc = 11)), listOf(header.copy(version = 2)))) {
+            offline.replace("timer", "page", header)
+            offline.reconcile(apps)
+            assertNull(reopen().html("timer"))
+        }
+    }
+
     @Test fun previewDoesNotReadOrChangeTheInstalledApp() {
         val dir = createTempDirectory().toFile()
         try {
