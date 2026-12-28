@@ -19,6 +19,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import android.content.ComponentName
@@ -115,6 +117,7 @@ import tools.fmc.companion.wire.resolveCatalog
 import tools.fmc.companion.wire.packageDevices
 import tools.fmc.companion.wire.parseHeader
 import tools.fmc.companion.wire.settingsPageUrl
+import tools.fmc.companion.wire.appBundle
 import tools.fmc.companion.wire.FIGOS_SLOT
 import tools.fmc.companion.wire.FigosApp
 import tools.fmc.companion.wire.FigosError
@@ -235,11 +238,23 @@ object StoreApps {
     fun listing(pkg: String) = byKey[pkg.lowercase()]
     fun latest(pkg: String) = listing(pkg)?.let { headers[it.slug] }
 
-    /** Package → its settings page's HTML, for the ones that have one. */
-    val settingsPages = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    private val local by lazy { appContext.getSharedPreferences("app-pages", Context.MODE_PRIVATE) }
+    private val bundled by lazy {
+        mutableStateMapOf<String, String>().apply { local.all.forEach { (pkg, html) -> if (html is String) put(pkg, html) } }
+    }
+    private val settingsPages = mutableStateMapOf<String, String>()
+
+    fun bundledPage(pkg: String) = bundled[pkg]
+    fun settingsPage(pkg: String) = bundled[pkg] ?: settingsPages[pkg]
+
+    fun replacePage(pkg: String, html: String?) {
+        local.edit().putString(pkg, html).apply()
+        if (html == null) bundled.remove(pkg) else bundled[pkg] = html
+    }
 
     /** Reads the app's settings page again; offline keeps the one from before. */
     suspend fun loadSettingsPage(pkg: String) {
+        if (pkg in bundled) return
         val l = listing(pkg) ?: return
         try {
             settingsPages[pkg] = http("GET", settingsPageUrl(l.slug, l.figos))
@@ -452,6 +467,19 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { scope.launch { AppUpdates.installFile(context, model, it) } }
     }
+    var preview by remember { mutableStateOf<String?>(null) }
+    val previewFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let {
+            scope.launch {
+                preview = AppUpdates.readFile(context, it)?.let { data -> runCatching { appBundle(data).html }.getOrNull() }
+                if (preview == null) AppUpdates.error = AppUpdates.Failure(str(R.string.preview_settings), str(R.string.no_settings_page))
+            }
+        }
+    }
+    preview?.let {
+        androidx.activity.compose.BackHandler { preview = null }
+        return SettingsPageScreen("", it, { preview = null }, preview = true)
+    }
     InstallErrorDialog(model)
     deleting?.let { app -> DeleteDialog(app, { deleting = null }) { app.slot?.let { scope.launch { AppUpdates.remove(context, model, app.name, it) } } } }
     Column {
@@ -461,8 +489,15 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
             val busy = model.isChecking || model.installing || file != null || AppUpdates.progress.isNotEmpty() || AppUpdates.queued.isNotEmpty()
             if (file != null) CircularProgressIndicator({ (AppUpdates.progress[file] ?: 0.0).toFloat() },
                 Modifier.padding(12.dp).size(22.dp), strokeWidth = 2.dp)
-            else if (!showAll && !editing && loader != null) IconButton({ pick.launch(arrayOf("*/*")) }) {
-                Icon(Icons.Default.Add, stringResource(R.string.install_from_file))
+            else if (!showAll && !editing) Box {
+                var menu by remember { mutableStateOf(false) }
+                IconButton({ menu = true }) { Icon(Icons.Default.Add, stringResource(R.string.install_from_file)) }
+                DropdownMenu(menu, { menu = false }) {
+                    if (loader != null) DropdownMenuItem({ Text(stringResource(R.string.install_from_file)) },
+                        { menu = false; pick.launch(arrayOf("*/*")) })
+                    DropdownMenuItem({ Text(stringResource(R.string.preview_settings)) },
+                        { menu = false; previewFile.launch(arrayOf("*/*")) })
+                }
             }
             if (!showAll && !editing && loader != null) IconButton(connect, enabled = !busy) {
                 if (model.isChecking) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -540,7 +575,7 @@ fun AppsScreen(model: AppModel, firmware: () -> Unit = {}, open: (String) -> Uni
                         NavRow(app.title, app.detail, grants.pendingCount(app.name), { open(app.name) },
                             trailing = {
                                 if (app.update != null) GetButton(model, app)
-                                if (app.name in StoreApps.settingsPages) IconButton({ open("settings:${app.name}") }) {
+                                if (StoreApps.settingsPage(app.name) != null) IconButton({ open("settings:${app.name}") }) {
                                     Icon(Icons.Default.Settings, stringResource(R.string.settings), tint = Fmc.secondary)
                                 }
                             }) { AppIcon(app.name) }
@@ -725,7 +760,8 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
     }
     // "settings:<name>": the app's own settings page
     if (value.startsWith("settings:")) return value.removePrefix("settings:").let {
-        SettingsPageScreen(it, StoreApps.settingsPages[it].orEmpty(), back)
+        val local = StoreApps.bundledPage(it)
+        SettingsPageScreen(it, local ?: StoreApps.settingsPage(it).orEmpty(), back, bundled = local != null)
     }
     // Per-app transcription settings live outside the store routes.
     if (value.startsWith("hostedkey:")) return SpeechSettingsScreen(value.removePrefix("hostedkey:"), back)
@@ -844,7 +880,7 @@ fun AppScreen(model: AppModel, value: String, open: (String) -> Unit, back: () -
             if (listing != null) item {
                 Section { Text(stringResource(R.string.view_in_store), Modifier.fillMaxWidth().clickable { open("store:$name") }) }
             }
-            if (name in StoreApps.settingsPages) item {
+            if (StoreApps.settingsPage(name) != null) item {
                 Section { Text(stringResource(R.string.settings), Modifier.fillMaxWidth().clickable { open("settings:$name") }) }
             }
             item {
@@ -1028,11 +1064,15 @@ object AppUpdates {
         } finally { queued.clear() }
     }
 
+    suspend fun readFile(context: Context, uri: Uri) = withContext(Dispatchers.IO) {
+        runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+    }
+
     /** A .wp2app picked on the phone (a cmf-watch-sdk build, say): installs as a store package does, into its own
      *  slot else the first free one; a loader package goes to slot 0xFF. */
     suspend fun installFile(context: Context, model: AppModel, uri: Uri) {
         // ponytail: reads the whole file before the header check; a huge non-package file costs memory, not harm
-        val pkg = runCatching { withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } } }.getOrNull()
+        val pkg = readFile(context, uri)
         val name = pkg?.let { parseHeader(it) }?.name ?: run { error = Failure(str(R.string.not_a_watch_app), str(R.string.not_a_package)); return }
         fromFile = name
         try { install(context, model, name, name, null) { pkg } } finally { fromFile = null }
@@ -1054,7 +1094,7 @@ object AppUpdates {
             }
             val figos = model.loader?.figos == true
             if (slug != null && wasm != figos) { error = Failure(failed, str(if (figos) R.string.figos_only else R.string.needs_figos_install)); return }
-            val pkg = fetch()
+            val (pkg, html) = appBundle(fetch())
             val header = parseHeader(pkg)
             // said in words before the watch refuses it: figOS takes figOS apps only, and only figOS takes them
             if (figos != (header?.kind == KIND_WASM)) {
@@ -1064,6 +1104,7 @@ object AppUpdates {
             if (!figos && lastWatchDevice !in packageDevices(pkg)) { error = Failure(failed, str(R.string.app_other_watch, title)); return }
             if (figos) figosInstall(context, model, pkg, header!!.name) { progress[name] = it }
             else kInstall(context, model, pkg) { progress[name] = it }
+            StoreApps.replacePage(name, html)
             DevLog.log(context, "$name installed")
             slug?.let { Analytics.track("app_installed", mapOf("app" to it)) }
             model.check()
@@ -1095,6 +1136,7 @@ object AppUpdates {
             DevLog.log(context, "$name removed from slot $slot")
             Analytics.track("app_removed", mapOf("app" to name))
             // as phones do on uninstall: a reinstall asks again
+            StoreApps.replacePage(name, null)
             Grants(context).reset(name)
             appStorage(context).clear(name) // its data on the phone goes with it; Reset permissions keeps it
             model.check()
