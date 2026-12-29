@@ -39,7 +39,7 @@ public struct PackageHeader: Equatable, Sendable {
     public var kind: Int
     public var name: String
     public var version: UInt32
-    /// CRC-32 of the image: tells two builds with the same version apart (the loader's version stays 1).
+    /// CRC-32 of the image: tells two builds with the same version apart.
     public var crc: UInt32
     /// Image bytes (header offset 36): the app order changes the CRC but never the size, so two loaders of
     /// different sizes are different builds.

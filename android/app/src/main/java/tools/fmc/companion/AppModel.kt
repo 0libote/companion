@@ -332,8 +332,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             runsFigos = loader?.figos == true
             prefs.edit().putBoolean("figos", runsFigos).apply()
         }
-        // an order the watch refused with Busy goes now
-        if (AppOrder.unsent) viewModelScope.launch { AppOrder.send(getApplication(), this@AppModel) }
+        // an order the watch refused with Busy, or lost to its firmware's own App Loader, goes now
+        viewModelScope.launch { AppOrder.send(getApplication(), this@AppModel) }
         if (phase is Phase.Checked) Analytics.track("watch_connected", mapOf("firmware" to if (loader == null) "stock" else "patched"))
     }
 

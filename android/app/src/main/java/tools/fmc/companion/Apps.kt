@@ -377,6 +377,12 @@ object AppOrder {
      *  Every loader the phone installs goes through here, or an update would put the menu back in slot order. */
     fun patched(loader: ByteArray): ByteArray = runCatching { ordered(loader) }.getOrDefault(loader)
 
+    /** A firmware with its own App Loader put it on the watch without the order: it goes again. */
+    private fun lost(state: LoaderState?): Boolean {
+        val pkg = FirmwareModel.check?.loaderPackage ?: return false
+        return state?.orderLost(parseHeader(pkg) ?: return false, parseHeader(patched(pkg)) ?: return false) == true
+    }
+
     /** As many names as the loader's table takes. */
     private fun ordered(loader: ByteArray) = setOrder(loader, names.take(orderCapacity(loader)))
 
@@ -392,7 +398,7 @@ object AppOrder {
 
     /** The order goes inside the loader: the store's loader with the table patched, installed to slot 0xFF. */
     suspend fun send(context: Context, model: AppModel) {
-        if (!unsent || sending || model.loader?.loader == null || model.loader?.figos == true || FirmwareModel.ownLoader) return
+        if (!(unsent || lost(model.loader)) || sending || model.loader?.loader == null || model.loader?.figos == true || FirmwareModel.ownLoader) return
         sending = true
         try {
             if (FirmwareModel.check?.loaderPackage == null) FirmwareModel.refresh(model)
