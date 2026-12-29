@@ -20,7 +20,7 @@ private fun loaderModel(stubModel: Int) = if (stubModel == MODEL_WP3) 2 else 0
 private const val HEADER_SIZE = 64
 private const val DATA_MAX = 128
 
-/** `crc`: CRC-32 of the image, tells two builds with the same version apart (the loader's version stays 1). */
+/** `crc`: CRC-32 of the image, tells two builds with the same version apart. */
 data class PackageHeader(val kind: Int, val name: String, val version: Long, val crc: Long = 0)
 
 sealed class InstallError(message: String) : Exception(message) {

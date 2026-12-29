@@ -132,6 +132,13 @@ struct WatchApp: Identifiable {
     /// Every loader the phone installs goes through here, or an update would put the menu back in slot order.
     func patched(_ loader: Data) -> Data { (try? ordered(loader)) ?? loader }
 
+    /// A firmware with its own App Loader put it on the watch without the order: it goes again.
+    private func lost(_ state: LoaderState?) -> Bool {
+        guard let state, let pkg = FirmwareModel.shared.check?.loaderPackage, let store = parseHeader(pkg),
+              let ordered = parseHeader(patched(pkg)) else { return false }
+        return state.orderLost(store: store, ordered: ordered)
+    }
+
     /// As many names as the loader's table takes.
     private func ordered(_ loader: Data) throws -> Data {
         try setOrder(loader, names: Array(names.prefix(orderCapacity(loader))))
@@ -139,7 +146,7 @@ struct WatchApp: Identifiable {
 
     /// The order goes inside the loader: the store's loader with the table patched, installed to slot 0xFF.
     func send(_ watch: WatchModel) async {
-        guard unsent, !sending, watch.loader?.loader != nil, !FirmwareModel.shared.ownLoader else { return }
+        guard unsent || lost(watch.loader), !sending, watch.loader?.loader != nil, !FirmwareModel.shared.ownLoader else { return }
         sending = true
         defer { sending = false }
         let fw = FirmwareModel.shared

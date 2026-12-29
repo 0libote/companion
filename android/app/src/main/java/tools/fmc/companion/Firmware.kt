@@ -188,13 +188,13 @@ object FirmwareModel {
      */
     val ownLoader: Boolean get() = line == "custom:figOS"
 
-    /** The store's loader differs from the one on the watch (or the watch has none). Its header version is always 1. */
+    /** The store has a loader for this watch ([LoaderState.loaderUpdate]). */
     fun loaderUpdate(state: LoaderState?): Boolean {
         // figOS keeps its own loader whatever line the phone remembers
         if (ownLoader || state?.figos == true) return false
         // the store's loader with the phone's app order in it: that is what Update installs
-        val want = check?.loaderPackage?.let { parseHeader(AppOrder.patched(it)) } ?: return false
-        return state != null && state.loader?.crc != want.crc
+        val pkg = check?.loaderPackage ?: return false
+        return state != null && state.loaderUpdate(parseHeader(pkg) ?: return false, parseHeader(AppOrder.patched(pkg)) ?: return false)
     }
 
     /**

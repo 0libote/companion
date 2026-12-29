@@ -6,6 +6,10 @@ import Foundation
 /// INFO for this slot answers the stub's release instead of a header (stub 2+).
 public let stubSlot: UInt8 = 0xFE
 
+/// INFO for this slot answers the apps' volume in res_e (stub 37+, cmf-watch-sdk nand2.rs): 2 = mounted. Such a
+/// firmware (Ember and Cinder on a Watch Pro 2) carries its own App Loader and puts it over an older one at every boot.
+let volumeSlot: UInt8 = 0xFA, volumeMounted: UInt8 = 2
+
 /// The stub's model byte (StubVersion reply byte 6; a Watch Pro 2 stub sends none).
 public let modelWp2: UInt8 = 1, modelWp3: UInt8 = 2
 
@@ -31,15 +35,31 @@ public struct LoaderState: Equatable, Sendable {
     public var slots: Int { appSlots(stub: stub.version, model: stub.model) }
     /// figOS runs on the watch (INFO 0xFC): no loader, no native apps; its apps are in `figosApps`.
     public var figos: Bool
+    /// The firmware brings its own App Loader (`volumeSlot`).
+    public var ownLoader: Bool
     /// figOS's `app list`; nil until read (or when it couldn't be).
     public var figosApps: [FigosApp]?
     /// figOS's `faces`; nil until read, and on a figOS that doesn't know the command.
     public var figosFaces: [FigosFace]?
 
-    public init(stub: Stub, loader: PackageHeader?, apps: [Int: PackageHeader], figos: Bool = false,
+    public init(stub: Stub, loader: PackageHeader?, apps: [Int: PackageHeader], figos: Bool = false, ownLoader: Bool = false,
                 figosApps: [FigosApp]? = nil, figosFaces: [FigosFace]? = nil) {
         (self.stub, self.loader, self.apps, self.figos) = (stub, loader, apps, figos)
-        (self.figosApps, self.figosFaces) = (figosApps, figosFaces)
+        (self.ownLoader, self.figosApps, self.figosFaces) = (ownLoader, figosApps, figosFaces)
+    }
+
+    /// The store has a loader for this watch. `store`: its header; `ordered`: the same with the phone's app order in.
+    /// Never an older version: a firmware with its own newer one would put that back at the next boot. With a loader of
+    /// its own only a newer version counts, as another build of the same one is no update there.
+    public func loaderUpdate(store: PackageHeader, ordered: PackageHeader) -> Bool {
+        guard let loader else { return true }
+        if store.version != loader.version { return store.version > loader.version }
+        return !ownLoader && loader.crc != store.crc && loader.crc != ordered.crc
+    }
+
+    /// The watch has the store's build without the phone's app order: its firmware put its own copy in.
+    public func orderLost(store: PackageHeader, ordered: PackageHeader) -> Bool {
+        loader?.crc == store.crc && store.crc != ordered.crc
     }
 }
 
@@ -71,5 +91,7 @@ public func readLoader(_ s: Requester, probe: Duration = .milliseconds(2500)) as
     if try await isFigos(s) { return LoaderState(stub: stub, loader: nil, apps: [:], figos: true) }
     var apps: [Int: PackageHeader] = [:]
     for slot in 0..<appSlots(stub: stub.version, model: stub.model) { apps[slot] = try await read(slot) }
-    return LoaderState(stub: stub, loader: try await read(loaderSlot), apps: apps)
+    let volume = try await s.call(Cmd.info, Data([volumeSlot]), timeout: .seconds(4))
+    return LoaderState(stub: stub, loader: try await read(loaderSlot), apps: apps,
+                       ownLoader: volume.elementsEqual([Status.ok.rawValue, volumeMounted]))
 }
