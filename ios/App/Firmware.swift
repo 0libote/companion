@@ -2,6 +2,24 @@ import SwiftUI
 import UIKit
 import WireKit
 
+/// Keep the selection with the watch that supplied the row, even while a refresh replaces the list.
+struct AppRemoval: Sendable {
+    let app: WatchApp
+    let watchID: UUID?
+
+    func matches(_ connectedID: UUID?, _ state: LoaderState?) -> Bool {
+        guard let watchID, watchID == connectedID, let state, state.figos == app.figos,
+              let slot = app.slot, let header = app.header, header.name == app.name else { return false }
+        if state.figos {
+            // A figOS slot is only a display index. The console removes by id.
+            return state.figosApps?.contains {
+                $0.id == app.name && $0.version == header.version && $0.bytes == header.size
+            } == true
+        }
+        return header.kind == 0 && state.apps[slot] == header
+    }
+}
+
 // Firmware: what the watch runs (the patched stub and the App Loader) against what fmc.tools publishes (`firmwares`,
 // kinds `patched`, `custom`, `stock` and `loader`), checked right after each connect. The user picks the firmware;
 // updates are offered within the line last installed from here (`firmwareLine`). The App Loader updates from here over
@@ -116,13 +134,14 @@ import WireKit
     /// for the app order. ponytail: by the line's name; a record field if another firmware does the same
     var ownLoader: Bool { line == "custom:figOS" }
 
-    /// The store's loader differs from the one on the watch (or the watch has none).
+    /// The store has a loader for this watch (LoaderState.loaderUpdate).
     func loaderUpdate(_ state: LoaderState?) -> Bool {
         // figOS takes no App Loader (and no native apps): its apps are WebAssembly, installed through figOS
         if ownLoader || state?.figos == true { return false }
         // the store's loader with the phone's app order in it: that is what Update installs
-        guard let state, let pkg = check?.loaderPackage, let want = parseHeader(AppOrder.shared.patched(pkg)) else { return false }
-        return state.loader?.crc != want.crc
+        guard let state, let pkg = check?.loaderPackage, let store = parseHeader(pkg),
+              let ordered = parseHeader(AppOrder.shared.patched(pkg)) else { return false }
+        return state.loaderUpdate(store: store, ordered: ordered)
     }
 
     /// The installed line has a newer stub than the watch, or a custom line a newer build of the same stub. Newer, not
@@ -315,46 +334,54 @@ import WireKit
 
     /// One package over K (the loader or an app, into its own slot), with the RPC listener off meanwhile.
     static func install(_ pkg: Data, progress: @escaping @Sendable (Double) -> Void) async throws {
-        try await k { _ = try await WireKit.install($0, package: pkg, progress: progress) }
+        try await k { session, _, _ in
+            _ = try await WireKit.install(session, package: pkg, progress: progress)
+        }
     }
 
-    static func remove(slot: Int) async throws {
-        try await k { try await WireKit.remove($0, slot: slot) }
+    static func remove(_ target: AppRemoval) async throws {
+        try await k { session, watchID, state in
+            var current = state
+            if let watchID, watchID == target.watchID, current?.figos == true, target.app.figos {
+                try await session.listen()
+                current?.figosApps = try await figosList(session)
+            }
+            guard target.matches(watchID, current) else {
+                throw BLEError.failed(String(localized: "The watch or its apps have changed. Refresh the list and try again."))
+            }
+            if target.app.figos {
+                try await figosRemove(session, id: target.app.name)
+            } else if let slot = target.app.slot {
+                try await WireKit.remove(session, slot: slot)
+            }
+        }
     }
 
     /// A figOS app (kind 3) into 0xFB, then figOS's word on it: its id, or FigosError.notInstalled.
     static func installFigos(_ pkg: Data, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
-        try await k { s in
+        try await k { s, _, _ in
             try await s.listen()
             return try await figosInstall(s, package: pkg, progress: progress)
         }
     }
 
-    /// Removes a figOS app and its data (figOS's `app remove`).
-    static func removeFigos(id: String) async throws {
-        try await k { s in
-            try await s.listen()
-            try await figosRemove(s, id: id)
-        }
-    }
-
     static func showFigos(face id: String) async throws {
-        try await k { s in
+        try await k { s, _, _ in
             try await s.listen()
             try await figosShow(s, face: id)
         }
     }
 
     /// One K session of its own; the services' listener holds K, so it is off meanwhile.
-    private static func k<T: Sendable>(_ body: @escaping @Sendable (KSession) async throws -> T) async throws -> T {
+    private static func k<T: Sendable>(_ body: @escaping @Sendable (KSession, UUID?, LoaderState?) async throws -> T) async throws -> T {
         RPCListener.shared.stop()
         defer { RPCListener.shared.resume() }
         let link = BLELink()
         defer { link.disconnect() }
         try await link.connect()
         return try await KLock.shared.run {
-            let (session, _) = try await WatchModel.open(link)
-            return try await body(session)
+            let (session, state) = try await WatchModel.open(link)
+            return try await body(session, link.watchID, state)
         }
     }
 

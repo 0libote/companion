@@ -130,6 +130,19 @@ struct CatalogQuery: Hashable {
     static func nearEnd(_ index: Int, of count: Int) -> Bool { index >= count - 8 }
 }
 
+@MainActor protocol CatalogAccount {
+    var user: User? { get }
+    func catalogData(_ request: URLRequest) async throws -> Data
+}
+
+extension Account: CatalogAccount {
+    func catalogData(_ request: URLRequest) async throws -> Data {
+        var r = request
+        authorize(&r)
+        return try await Catalog.data(r)
+    }
+}
+
 @MainActor @Observable final class Catalog {
     /// The list on screen, as `query` asked for it.
     private(set) var query = CatalogQuery()
@@ -145,6 +158,7 @@ struct CatalogQuery: Hashable {
     /// Faces of the Watch tab's dials, by dial id: from the lists loaded and from the slim index.
     private(set) var dials: [UInt32: DialFace] = [:]
 
+    @ObservationIgnored private var pendingLikes = PendingLikes()
     private var page = 0
     /// Bumped by each new query: a page that comes back for an older one is dropped.
     private var generation = 0
@@ -242,18 +256,36 @@ struct CatalogQuery: Hashable {
 
     struct Like: Decodable { var id, watchface: String }
 
+    private var likesUserID: String?
+    private var likesGeneration = 0
+
+    private func selectLikesUser(_ id: String?) {
+        guard likesUserID != id else { return }
+        likesUserID = id
+        likesGeneration += 1
+        myLikes = [:]
+    }
+
     /// The signed-in user's own likes, for the hearts; nothing signed out.
-    func loadMyLikes(_ account: Account) async {
-        guard let id = account.user?.id, FaceLink.isRecordID(id) else { myLikes = [:]; return }
+    func loadMyLikes(_ account: CatalogAccount) async {
+        selectLikesUser(account.user?.id)
+        guard let id = likesUserID, FaceLink.isRecordID(id) else { return }
+        let generation = likesGeneration
         guard let l: [Like] = try? await Self.all(Self.likesURL, filter: "user = '\(id)'", fields: "id,watchface", account: account)
         else { return }
+        guard account.user?.id == id, generation == likesGeneration else { return }
         myLikes = Dictionary(l.map { ($0.watchface, $0.id) }, uniquingKeysWith: { a, _ in a })
     }
 
     /// Likes or unlikes as the signed-in user; the count moves at once and back if the server says no.
-    func toggleLike(_ face: Watchface, account: Account) async {
+    func toggleLike(_ face: Watchface, account: CatalogAccount) async {
         guard let user = account.user else { return }
+        selectLikesUser(user.id)
+        let generation = likesGeneration
         let before = (myLikes[face.id], likeCount(face))
+        guard pendingLikes.begin(user: user.id, face: face.id) else { return }
+        defer { pendingLikes.finish(user: user.id, face: face.id) }
+
         var r: URLRequest
         if let mine = before.0 {
             guard !mine.isEmpty else { return } // its create is still in flight
@@ -269,11 +301,12 @@ struct CatalogQuery: Hashable {
             myLikes[face.id] = ""
             counts[face.id] = before.1 + 1
         }
-        account.authorize(&r)
         do {
-            let data = try await Self.data(r)
+            let data = try await account.catalogData(r)
+            guard account.user?.id == user.id, generation == likesGeneration else { return }
             if before.0 == nil { myLikes[face.id] = (try? JSONDecoder().decode(Like.self, from: data))?.id ?? "" }
         } catch {
+            guard account.user?.id == user.id, generation == likesGeneration else { return }
             myLikes[face.id] = before.0
             counts[face.id] = before.1
         }
@@ -330,7 +363,7 @@ struct CatalogQuery: Hashable {
     /// Every record a filter matches, page after page until a short one. For short lists: a user's likes, an
     /// author's faces, the dial index.
     private static func all<T: Decodable>(_ url: URL, filter: String?, fields: String, sort: String? = nil,
-                                          expand: String? = nil, perPage: Int = 200, account: Account? = nil) async throws -> [T] {
+                                          expand: String? = nil, perPage: Int = 200, account: CatalogAccount? = nil) async throws -> [T] {
         var out: [T] = []
         var page = 1
         while true {
@@ -341,16 +374,18 @@ struct CatalogQuery: Hashable {
             if let filter { items.append(.init(name: "filter", value: filter)) }
             if let sort { items.append(.init(name: "sort", value: sort)) }
             if let expand { items.append(.init(name: "expand", value: expand)) }
-            var r = URLRequest(url: url.appending(queryItems: items))
-            account?.authorize(&r)
-            let p = try JSONDecoder().decode(Page<T>.self, from: await data(r))
+            let r = URLRequest(url: url.appending(queryItems: items))
+            let bytes: Data
+            if let account { bytes = try await account.catalogData(r) }
+            else { bytes = try await data(r) }
+            let p = try JSONDecoder().decode(Page<T>.self, from: bytes)
             out += p.items
             guard p.items.count == perPage else { return out }
             page += 1
         }
     }
 
-    private static func data(_ r: URLRequest) async throws -> Data {
+    fileprivate static func data(_ r: URLRequest) async throws -> Data {
         let (data, response) = try await URLSession.shared.data(for: r)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw AccountError.server(status, String(localized: "Catalog request failed (\(status))")) }
@@ -414,5 +449,22 @@ enum FaceLink {
     /// PocketBase ids: 15 lowercase letters and digits. Also what makes a filter safe to build from one.
     static func isRecordID(_ s: String) -> Bool {
         s.count == 15 && s.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber) }
+    }
+}
+
+struct PendingLikes {
+    private struct Key: Hashable {
+        let user: String
+        let face: String
+    }
+
+    private var requests: Set<Key> = []
+
+    mutating func begin(user: String, face: String) -> Bool {
+        requests.insert(Key(user: user, face: face)).inserted
+    }
+
+    mutating func finish(user: String, face: String) {
+        requests.remove(Key(user: user, face: face))
     }
 }

@@ -1,6 +1,25 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import FMC_Companion
+
+struct PendingLikesTests {
+    @Test func ignoresRepeatTapUntilCompletion() {
+        var pending = PendingLikes()
+        func begin(_ user: String, _ face: String) -> Bool {
+            pending.begin(user: user, face: face)
+        }
+
+        #expect(begin("me", "a"))
+        #expect(!begin("me", "a"))
+        #expect(begin("me", "b"))
+        #expect(begin("other", "a"))
+
+        pending.finish(user: "me", face: "a")
+        #expect(begin("me", "a"))
+        #expect(!begin("me", "b"))
+    }
+}
 
 /// Same cases as android CatalogQueryTest.kt.
 struct CatalogQueryTests {
@@ -21,6 +40,83 @@ struct CatalogQueryTests {
         // a quote can't end the literal
         #expect(CatalogQuery(search: "it's\\").filter
                 == "published = true && (name ~ 'it\\'s\\\\' || owner.name ~ 'it\\'s\\\\')")
+    }
+
+    @MainActor struct CatalogLikesTests {
+        private final class Session: CatalogAccount {
+            var user: User? = User(id: "aaaaaaaaaaaaaaa", email: "", name: "")
+            var respond: (Session, URLRequest) async throws -> Data = { _, _ in
+                Data(#"{"items":[{"watchface":"face","id":"old"}]}"#.utf8)
+            }
+
+            func catalogData(_ request: URLRequest) async throws -> Data { try await respond(self, request) }
+        }
+
+        private let face = Watchface(id: "face", collectionId: "", name: "", description: "", preview: "",
+                                     bin: "", published: true, downloads: 0, created: "", likesCount: 4)
+
+        @Test func failedRefreshKeepsOnlyTheSameUsersLikes() async {
+            let catalog = Catalog(), session = Session()
+            await catalog.loadMyLikes(session)
+            session.respond = { _, _ in throw URLError(.notConnectedToInternet) }
+            await catalog.loadMyLikes(session)
+            #expect(catalog.liked(face))
+            session.user?.id = "bbbbbbbbbbbbbbb"
+            await catalog.loadMyLikes(session)
+            #expect(!catalog.liked(face))
+        }
+
+        @Test func signedOutDuringLoad() async {
+            let catalog = Catalog(), session = Session()
+            session.respond = { session, _ in
+                session.user = nil
+                return Data(#"{"items":[{"watchface":"face","id":"old"}]}"#.utf8)
+            }
+            await catalog.loadMyLikes(session)
+            #expect(!catalog.liked(face))
+        }
+
+        @Test func signedBackInBeforeOldLoadFinished() async {
+            let catalog = Catalog(), session = Session()
+            session.respond = { session, _ in
+                let user = session.user
+                session.user = nil
+                await catalog.loadMyLikes(session)
+                session.user = user
+                session.respond = { _, _ in Data(#"{"items":[]}"#.utf8) }
+                await catalog.loadMyLikes(session)
+                return Data(#"{"items":[{"watchface":"face","id":"old"}]}"#.utf8)
+            }
+            await catalog.loadMyLikes(session)
+            #expect(!catalog.liked(face))
+        }
+
+        @Test func switchedBeforeReload() async {
+            let catalog = Catalog(), session = Session()
+            await catalog.loadMyLikes(session)
+            session.user?.id = "bbbbbbbbbbbbbbb"
+            session.respond = { _, request in
+                #expect(request.httpMethod == "POST")
+                return Data(#"{"watchface":"face","id":"new"}"#.utf8)
+            }
+            await catalog.toggleLike(face, account: session)
+            #expect(catalog.myLikes[face.id] == "new")
+        }
+
+        @Test(arguments: [true, false]) func switchedDuringToggle(unlike: Bool) async {
+            let catalog = Catalog(), session = Session()
+            if unlike { await catalog.loadMyLikes(session) }
+            session.respond = { session, request in
+                #expect(request.httpMethod == (unlike ? "DELETE" : "POST"))
+                session.user?.id = "bbbbbbbbbbbbbbb"
+                session.respond = { _, _ in Data(#"{"items":[]}"#.utf8) }
+                await catalog.loadMyLikes(session)
+                if unlike { throw URLError(.timedOut) }
+                return Data(#"{"watchface":"face","id":"old"}"#.utf8)
+            }
+            await catalog.toggleLike(face, account: session)
+            #expect(!catalog.liked(face))
+        }
     }
 
     @Test func sorts() {
@@ -49,5 +145,14 @@ struct CatalogQueryTests {
         let face = try JSONDecoder().decode(Watchface.self, from: Data(without.utf8))
         #expect(face.likesCount == nil)
         #expect(face.thumbURL?.absoluteString == "https://fmc.tools/api/files/c/a/p.png?thumb=300x300")
+    }
+
+    @Test(arguments: [Shelf.all, .mine, .liked])
+    func visibleShelf(_ shelf: Shelf) {
+        #expect(shelf.visible(signedIn: true) == shelf)
+        let signedOut = shelf.visible(signedIn: false)
+        #expect(signedOut == .all)
+        #expect(signedOut.title == "Watch faces")
+        #expect(signedOut.emptyTitle == "No watch faces yet")
     }
 }

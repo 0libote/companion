@@ -50,6 +50,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** The signed-in user's likes: face id → like id ("" while the create is in flight). */
     var myLikes by mutableStateOf<Map<String, String>>(emptyMap())
         private set
+    private val likesSession = LikesSession { myLikes = emptyMap() }
     /** Faces of the Watch tab's dials, by dial id: from the lists loaded and from the slim index. */
     var dials by mutableStateOf<Map<Long, DialFace>>(emptyMap())
         private set
@@ -132,15 +133,24 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     /** The signed-in user's own likes, for the hearts; nothing signed out. */
     suspend fun loadMyLikes() {
-        val u = user ?: run { myLikes = emptyMap(); return }
-        runCatching { Catalog.myLikes(u.id, account.token) }.onSuccess { myLikes = it }
+        val id = user?.id
+        likesSession.switchTo(id)
+        if (id == null) return
+        likesSession.request { Catalog.myLikes(id, account.token) }?.onSuccess { myLikes = it }
     }
+
+    private val pendingLikes = PendingLikes()
 
     /** Likes or unlikes as the signed-in user; the count moves at once and back if the server says no. */
     suspend fun toggleLike(face: Watchface) {
         val u = user ?: return
+        likesSession.switchTo(u.id) // a refused token signs out past signOut(): these may be the last user's hearts
         val mine = myLikes[face.id]
         val count = likeCount(face)
+        pendingLikes.runOnce(u.id, face.id) { applyLike(u, face, mine, count) }
+    }
+
+    private suspend fun applyLike(u: User, face: Watchface, mine: String?, count: Int) {
         if (mine == "") return // its create is still in flight
         if (mine != null) {
             myLikes = myLikes - face.id
@@ -149,9 +159,14 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             myLikes = myLikes + (face.id to "")
             counts = counts + (face.id to count + 1)
         }
-        runCatching {
-            if (mine != null) Catalog.unlike(mine, account.token)
-            else myLikes = myLikes + (face.id to Catalog.like(u.id, face.id, account.token))
+        val result = likesSession.request {
+            if (mine != null) {
+                Catalog.unlike(mine, account.token)
+                null
+            } else Catalog.like(u.id, face.id, account.token)
+        } ?: return
+        result.onSuccess { id ->
+            if (id != null) myLikes = myLikes + (face.id to id)
         }.onFailure {
             myLikes = if (mine != null) myLikes + (face.id to mine) else myLikes - face.id
             counts = counts + (face.id to count)
@@ -318,8 +333,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             runsFigos = loader?.figos == true
             prefs.edit().putBoolean("figos", runsFigos).apply()
         }
-        // an order the watch refused with Busy goes now
-        if (AppOrder.unsent) viewModelScope.launch { AppOrder.send(getApplication(), this@AppModel) }
+        // an order the watch refused with Busy, or lost to its firmware's own App Loader, goes now
+        viewModelScope.launch { AppOrder.send(getApplication(), this@AppModel) }
         if (phase is Phase.Checked) Analytics.track("watch_connected", mapOf("firmware" to if (loader == null) "stock" else "patched"))
     }
 
@@ -349,7 +364,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun signOut() {
         account.signOut()
-        myLikes = emptyMap()
+        likesSession.switchTo(null)
     }
 
     suspend fun deleteAccount() {

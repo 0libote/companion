@@ -188,13 +188,13 @@ object FirmwareModel {
      */
     val ownLoader: Boolean get() = line == "custom:figOS"
 
-    /** The store's loader differs from the one on the watch (or the watch has none). Its header version is always 1. */
+    /** The store has a loader for this watch ([LoaderState.loaderUpdate]). */
     fun loaderUpdate(state: LoaderState?): Boolean {
         // figOS keeps its own loader whatever line the phone remembers
         if (ownLoader || state?.figos == true) return false
         // the store's loader with the phone's app order in it: that is what Update installs
-        val want = check?.loaderPackage?.let { parseHeader(AppOrder.patched(it)) } ?: return false
-        return state != null && state.loader?.crc != want.crc
+        val pkg = check?.loaderPackage ?: return false
+        return state != null && state.loaderUpdate(parseHeader(pkg) ?: return false, parseHeader(AppOrder.patched(pkg)) ?: return false)
     }
 
     /**
@@ -796,7 +796,10 @@ suspend fun figosInstall(context: Context, model: AppModel, pkg: ByteArray, id: 
         tools.fmc.companion.wire.figosInstalled(it, id)
     }
 
-suspend fun kRun(context: Context, model: AppModel, body: suspend (KSession) -> Unit) {
+suspend fun kRun(context: Context, model: AppModel, body: suspend (KSession) -> Unit) =
+    withWatchSession(context, model) { session, _ -> body(session) }
+
+internal suspend fun withWatchSession(context: Context, model: AppModel, body: suspend (KSession, String?) -> Unit) {
     val services = model.services
     if (services) RpcService.stop(context)
     val link = BleLink(context)
@@ -809,7 +812,7 @@ suspend fun kRun(context: Context, model: AppModel, body: suspend (KSession) -> 
             kLock.withLock {
                 val (session, secret) = KSession.open(link, register = false)
                 model.store["k-${link.watchId}"] = secret
-                body(session)
+                body(session, link.watchId)
             }
         }
     } finally {
