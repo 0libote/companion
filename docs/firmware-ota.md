@@ -41,8 +41,12 @@ first. After it the firmware check runs again, over one under way; every check r
 can change on the site.
 
 Switching it off changes only the list. A custom line's builds share a stub, so Update compares versions
-(`olderVersion`): the release before the draft on the watch is no update. The App Loader has no such check: the watch
-reports only its CRC, so after a draft loader the released one shows as an update.
+(`olderVersion`): the release before the draft on the watch is no update.
+
+The App Loader comes inside the firmware from stub 58 on (`ownLoaderStub`; Ember and Cinder on a Watch Pro 2 since stub
+37): the watch puts it over an older one at boot. There the store's loader is an update only when its package version is
+newer, and it is not offered at all next to a firmware update that brings its own. On older firmware another build of
+the same version is an update too: the watch reports only its CRC, so after a draft loader the released one shows as one.
 
 Release notes come from `firmwares.changelog` (fmc_pocketbase migration `1755300000_firmware_changelog.js`):
 `[{version, stub?, notes}]`, newest first. The update's card shows their first lines and More; an Other Firmware row

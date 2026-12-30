@@ -65,6 +65,14 @@ class LoaderTest {
         }
     }
 
+    @Test fun fromStub58EveryFirmwareHasItsOwnLoader() = runBlocking {
+        val w = FakeWatch()
+        for ((stub, own) in listOf(bytes(0, 57, 0, 0, 0, 4) to false, bytes(0, 58, 0, 0, 0, 4) to true, bytes(0, 58, 0, 0, 0, 4, 2) to true)) {
+            w.stub = stub
+            assertEquals(own, readLoader(w)?.ownLoader)
+        }
+    }
+
     private fun h(version: Long, crc: Long) = PackageHeader(1, "loader", version, crc)
 
     @Test fun loaderUpdateByVersionThenBuild() {
