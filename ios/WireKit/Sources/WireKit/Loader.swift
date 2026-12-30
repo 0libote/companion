@@ -10,6 +10,9 @@ public let stubSlot: UInt8 = 0xFE
 /// firmware (Ember and Cinder on a Watch Pro 2) carries its own App Loader and puts it over an older one at every boot.
 let volumeSlot: UInt8 = 0xFA, volumeMounted: UInt8 = 2
 
+/// From this stub on every firmware but figOS brings its own App Loader, on both watches (cmf-watch-sdk bundled.rs).
+public let ownLoaderStub = 58
+
 /// The stub's model byte (StubVersion reply byte 6; a Watch Pro 2 stub sends none).
 public let modelWp2: UInt8 = 1, modelWp3: UInt8 = 2
 
@@ -35,7 +38,7 @@ public struct LoaderState: Equatable, Sendable {
     public var slots: Int { appSlots(stub: stub.version, model: stub.model) }
     /// figOS runs on the watch (INFO 0xFC): no loader, no native apps; its apps are in `figosApps`.
     public var figos: Bool
-    /// The firmware brings its own App Loader (`volumeSlot`).
+    /// The firmware brings its own App Loader (`ownLoaderStub`, `volumeSlot`).
     public var ownLoader: Bool
     /// figOS's `app list`; nil until read (or when it couldn't be).
     public var figosApps: [FigosApp]?
@@ -91,7 +94,9 @@ public func readLoader(_ s: Requester, probe: Duration = .milliseconds(2500)) as
     if try await isFigos(s) { return LoaderState(stub: stub, loader: nil, apps: [:], figos: true) }
     var apps: [Int: PackageHeader] = [:]
     for slot in 0..<appSlots(stub: stub.version, model: stub.model) { apps[slot] = try await read(slot) }
-    let volume = try await s.call(Cmd.info, Data([volumeSlot]), timeout: .seconds(4))
-    return LoaderState(stub: stub, loader: try await read(loaderSlot), apps: apps,
-                       ownLoader: volume.elementsEqual([Status.ok.rawValue, volumeMounted]))
+    var own = stub.version >= ownLoaderStub
+    if !own {
+        own = try await s.call(Cmd.info, Data([volumeSlot]), timeout: .seconds(4)).elementsEqual([Status.ok.rawValue, volumeMounted])
+    }
+    return LoaderState(stub: stub, loader: try await read(loaderSlot), apps: apps, ownLoader: own)
 }

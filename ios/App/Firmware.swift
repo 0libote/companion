@@ -134,10 +134,12 @@ struct AppRemoval: Sendable {
     /// for the app order. ponytail: by the line's name; a record field if another firmware does the same
     var ownLoader: Bool { line == "custom:figOS" }
 
-    /// The store has a loader for this watch (LoaderState.loaderUpdate).
+    /// The store has a loader for this watch (LoaderState.loaderUpdate). Not next to a firmware update that brings its
+    /// own: one install does both.
     func loaderUpdate(_ state: LoaderState?) -> Bool {
         // figOS takes no App Loader (and no native apps): its apps are WebAssembly, installed through figOS
         if ownLoader || state?.figos == true { return false }
+        if firmwareUpdate(state), let fw = firmware, fw.stub >= ownLoaderStub { return false }
         // the store's loader with the phone's app order in it: that is what Update installs
         guard let state, let pkg = check?.loaderPackage, let store = parseHeader(pkg),
               let ordered = parseHeader(AppOrder.shared.patched(pkg)) else { return false }

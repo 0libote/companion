@@ -78,6 +78,7 @@ import org.json.JSONObject
 import tools.fmc.companion.wire.InstallError
 import tools.fmc.companion.wire.KSession
 import tools.fmc.companion.wire.LoaderState
+import tools.fmc.companion.wire.OWN_LOADER_STUB
 import tools.fmc.companion.wire.PackageHeader
 import tools.fmc.companion.wire.checkOtaTarget
 import tools.fmc.companion.wire.firmwareLine
@@ -188,10 +189,14 @@ object FirmwareModel {
      */
     val ownLoader: Boolean get() = line == "custom:figOS"
 
-    /** The store has a loader for this watch ([LoaderState.loaderUpdate]). */
+    /**
+     * The store has a loader for this watch ([LoaderState.loaderUpdate]). Not next to a firmware update that brings its
+     * own: one install does both.
+     */
     fun loaderUpdate(state: LoaderState?): Boolean {
         // figOS keeps its own loader whatever line the phone remembers
         if (ownLoader || state?.figos == true) return false
+        if (firmwareUpdate(state) && (firmware?.stub ?: 0) >= OWN_LOADER_STUB) return false
         // the store's loader with the phone's app order in it: that is what Update installs
         val pkg = check?.loaderPackage ?: return false
         return state != null && state.loaderUpdate(parseHeader(pkg) ?: return false, parseHeader(AppOrder.patched(pkg)) ?: return false)

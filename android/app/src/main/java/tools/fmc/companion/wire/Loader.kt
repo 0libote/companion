@@ -14,6 +14,9 @@ const val STUB_SLOT = 0xFE
 const val VOLUME_SLOT = 0xFA
 const val VOLUME_MOUNTED = 2
 
+/** From this stub on every firmware but figOS brings its own App Loader, on both watches (cmf-watch-sdk bundled.rs). */
+const val OWN_LOADER_STUB = 58L
+
 /** The stub's model byte (StubVersion reply byte 6; a Watch Pro 2 stub sends none). */
 const val MODEL_WP2 = 1
 const val MODEL_WP3 = 2
@@ -29,7 +32,7 @@ data class LoaderState(val stub: Stub, val loader: PackageHeader?, val apps: Map
                        val figos: Boolean = false, val figosApps: List<FigosApp>? = null,
                        /** figOS's `faces`; null until read, and on a figOS that doesn't know the command. */
                        val figosFaces: List<FigosFace>? = null,
-                       /** The firmware brings its own App Loader ([VOLUME_SLOT]). */
+                       /** The firmware brings its own App Loader ([OWN_LOADER_STUB], [VOLUME_SLOT]). */
                        val ownLoader: Boolean = false,
                        val watchId: String? = null) {
     /** How many app slots this stub has. */
@@ -78,7 +81,8 @@ suspend fun readLoader(s: Requester, probeMs: Long = 2500): LoaderState? {
     val figos = parseShellReply(s.call(Cmd.INFO, bytes(SHELL_SLOT), 4000))
     val apps = sortedMapOf<Int, PackageHeader>()
     if (!figos) for (slot in 0 until appSlots(stub.version, stub.model)) read(slot)?.let { apps[slot] = it }
-    val own = !figos && s.call(Cmd.INFO, bytes(VOLUME_SLOT), 4000).contentEquals(bytes(Status.OK.code, VOLUME_MOUNTED))
+    val own = !figos && (stub.version >= OWN_LOADER_STUB ||
+        s.call(Cmd.INFO, bytes(VOLUME_SLOT), 4000).contentEquals(bytes(Status.OK.code, VOLUME_MOUNTED)))
     return LoaderState(stub, read(LOADER_SLOT), apps, figos, ownLoader = own)
 }
 

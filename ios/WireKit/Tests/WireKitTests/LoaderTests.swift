@@ -73,6 +73,14 @@ final class FakeWatch: Requester, @unchecked Sendable {
     }
 }
 
+@Test func fromStub58EveryFirmwareHasItsOwnLoader() async throws {
+    let w = FakeWatch()
+    for (stub, own) in [([0, 57, 0, 0, 0, 4], false), ([0, 58, 0, 0, 0, 4], true), ([0, 58, 0, 0, 0, 4, 2], true)] as [([UInt8], Bool)] {
+        w.stub = Data(stub)
+        #expect(try await readLoader(w)?.ownLoader == own)
+    }
+}
+
 @Test func loaderUpdateByVersionThenBuild() {
     func h(_ version: UInt32, _ crc: UInt32) -> PackageHeader { PackageHeader(kind: 1, name: "loader", version: version, crc: crc) }
     let store = h(9, 1), ordered = h(9, 2)
