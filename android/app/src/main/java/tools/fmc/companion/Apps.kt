@@ -237,6 +237,20 @@ internal class LocalPages(saved: Map<String, *>, private val write: (String, Str
     }
 }
 
+internal class WatchPages(initial: String?, private val open: (String?) -> LocalPages) {
+    private var current by mutableStateOf(initial to open(initial))
+    val bundled get() = current.second
+
+    // A transfer can finish after another watch has been selected.
+    fun forWatch(id: String) = if (id == current.first) bundled else open(id)
+
+    fun reconcile(loader: LoaderState?, lastWatch: String?) {
+        val id = loader?.watchId ?: lastWatch
+        if (current.first != id) current = id to open(id)
+        if (loader != null) bundled.reconcile(if (loader.figos) emptyList() else loader.apps.values)
+    }
+}
+
 object StoreApps {
     class Listing(val id: String, val slug: String, val name: String, val icon: String?, val pkg: String?,
                   val summary: String = "", val description: String = "", val author: String = "", val version: String = "",
@@ -272,14 +286,10 @@ object StoreApps {
     private fun pagesForWatch(id: String?) = appContext.getSharedPreferences("app-pages-$id", Context.MODE_PRIVATE).let { prefs ->
         LocalPages(prefs.all) { pkg, page -> prefs.edit().putString(pkg, page).apply() }
     }
-    private val current by lazy { mutableStateOf(watchKey().let { it to pagesForWatch(it) }) }
-    internal val bundled get() = current.value.second
+    internal val pages by lazy { WatchPages(watchKey(), ::pagesForWatch) }
+    internal val bundled get() = pages.bundled
 
-    fun reconcilePages(loader: LoaderState?) {
-        val id = watchKey()
-        if (current.value.first != id) current.value = id to pagesForWatch(id)
-        if (loader != null) bundled.reconcile(if (loader.figos) emptyList() else loader.apps.values)
-    }
+    fun reconcilePages(loader: LoaderState?) = pages.reconcile(loader, watchKey())
 
     fun settingsPage(pkg: String) = bundled.html(pkg) ?: settingsPages[pkg]
 
@@ -1110,14 +1120,19 @@ object AppUpdates {
         } finally { queued.clear() }
     }
 
+    // 128 KiB image, relocations, 16 icons and a 256 KiB page fit well within 1 MiB.
+    internal fun readPackage(input: java.io.InputStream): ByteArray? {
+        val limit = 1 shl 20
+        return readUpTo(input, limit + 1).takeIf { it.size <= limit }
+    }
+
     suspend fun readFile(context: Context, uri: Uri) = withContext(Dispatchers.IO) {
-        runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+        runCatching { context.contentResolver.openInputStream(uri)?.use(::readPackage) }.getOrNull()
     }
 
     /** A .wp2app picked on the phone (a cmf-watch-sdk build, say): installs as a store package does, into its own
      *  slot else the first free one; a loader package goes to slot 0xFF. */
     suspend fun installFile(context: Context, model: AppModel, uri: Uri) {
-        // ponytail: reads the whole file before the header check; a huge non-package file costs memory, not harm
         val pkg = readFile(context, uri)
         val name = pkg?.let { parseHeader(it) }?.name ?: run { error = Failure(str(R.string.not_a_watch_app), str(R.string.not_a_package)); return }
         fromFile = name
@@ -1138,6 +1153,7 @@ object AppUpdates {
                     else Failure(failed, str(R.string.connect_failed_install), retry)
                 return
             }
+            val watchId = checkNotNull(model.loader?.watchId) { str(R.string.apps_changed) }
             val figos = model.loader?.figos == true
             if (slug != null && wasm != figos) { error = Failure(failed, str(if (figos) R.string.figos_only else R.string.needs_figos_install)); return }
             val (pkg, html) = appBundle(fetch())
@@ -1149,8 +1165,13 @@ object AppUpdates {
             // as wp2apps install and the loader: an app for another watch only doesn't go on this one
             if (!figos && lastWatchDevice !in packageDevices(pkg)) { error = Failure(failed, str(R.string.app_other_watch, title)); return }
             if (figos) figosInstall(context, model, pkg, header!!.name) { progress[name] = it }
-            else kInstall(context, model, pkg) { progress[name] = it }
-            StoreApps.bundled.replace(name, html, header)
+            else {
+                withWatchSession(context, model) { session, connected ->
+                    check(connected == watchId) { str(R.string.apps_changed) }
+                    tools.fmc.companion.wire.install(session, pkg) { progress[name] = it }
+                }
+                if (header?.kind == 0) StoreApps.pages.forWatch(watchId).replace(header.name, html, header)
+            }
             DevLog.log(context, "$name installed")
             slug?.let { Analytics.track("app_installed", mapOf("app" to it)) }
             model.check()
@@ -1193,7 +1214,7 @@ object AppUpdates {
             DevLog.log(context, "$name removed from slot $slot")
             Analytics.track("app_removed", mapOf("app" to name))
             // as phones do on uninstall: a reinstall asks again
-            StoreApps.bundled.replace(name, null)
+            target.loader?.watchId?.let { StoreApps.pages.forWatch(it).replace(name, null) }
             Grants(context).reset(name)
             appStorage(context).clear(name) // its data on the phone goes with it; Reset permissions keeps it
             model.check()

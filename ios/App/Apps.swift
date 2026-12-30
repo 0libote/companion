@@ -275,16 +275,24 @@ func versionText(_ v: UInt32) -> String { v >= 1024 ? "\(v >> 20).\(v >> 10 & 10
         let key = "app-pages-" + (id ?? "")
         guard key != pagesKey else { return }
         pagesKey = key
-        bundledPages = defaults.data(forKey: key).flatMap {
+        bundledPages = pages(forKey: key)
+    }
+
+    private func pages(forKey key: String) -> [String: SavedPage] {
+        defaults.data(forKey: key).flatMap {
             try? JSONDecoder().decode([String: SavedPage].self, from: $0)
         } ?? [:]
     }
 
-    func savePage(_ page: String?, for name: String, header: PackageHeader? = nil) {
+    func savePage(_ page: String?, for name: String, header: PackageHeader? = nil, watchID: String? = nil) {
+        // Another watch may have become current while the transfer was in progress.
+        let key = watchID.map { "app-pages-" + $0 } ?? pagesKey
+        var pages = key == pagesKey ? bundledPages : pages(forKey: key)
         let saved = header.flatMap { h in page.map { SavedPage(version: h.version, crc: h.crc, html: $0) } }
-        guard bundledPages[name] != saved else { return }
-        bundledPages[name] = saved
-        defaults.set(try? JSONEncoder().encode(bundledPages), forKey: pagesKey)
+        guard pages[name] != saved else { return }
+        pages[name] = saved
+        defaults.set(try? JSONEncoder().encode(pages), forKey: key)
+        if key == pagesKey { bundledPages = pages }
     }
 
     // A successful watch read can reveal a removal or a build installed elsewhere.
@@ -431,6 +439,7 @@ struct AppsTab: View {
                         let name = String(value.dropFirst(9))
                         SettingsPage(package: name, html: StoreApps.shared.page(name) ?? "",
                                      local: StoreApps.shared.bundledPages[name] != nil)
+                            .id(StoreApps.shared.page(name))
                             .id(StoreApps.shared.bundledPages[name])
                             .ignoresSafeArea(.container, edges: .bottom)
                             .navigationTitle("Settings")
@@ -482,11 +491,20 @@ struct AppsTab: View {
     }
 
     func readFile(_ url: URL) -> Data? {
-        // ponytail: reads the whole file before the header check; a huge non-package file costs memory, not harm
         let scoped = url.startAccessingSecurityScopedResource()
-        let pkg = try? Data(contentsOf: url)
-        if scoped { url.stopAccessingSecurityScopedResource() }
-        return pkg
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        // 128 KiB image, relocations, 16 icons and a 256 KiB page fit well within 1 MiB.
+        let limit = 1 << 20
+        var data = Data()
+        do {
+            while let chunk = try file.read(upToCount: limit + 1 - data.count), !chunk.isEmpty {
+                data.append(chunk)
+                if data.count > limit { return nil }
+            }
+            return data
+        } catch { return nil }
     }
 
     /// A file installs into its own slot, else the first free one. A loader goes to slot 0xFF.
@@ -510,7 +528,7 @@ struct AppsTab: View {
         let retry = slug == nil ? nil : name
         // Get before the watch was read (from the Store, say): connect first, as Connect on the Watch tab does
         if watch.loader == nil { await watch.check() }
-        guard watch.loader != nil else {
+        guard let loader = watch.loader, let watchID = watch.listedWatchID else {
             if case .checked = watch.phase {
                 error = Failure(title: failed, message: String(localized: "Apps need the patched firmware on the watch. Install it on the Firmware page first."))
             } else {
@@ -522,13 +540,12 @@ struct AppsTab: View {
             let pkg = try await fetch()
             // figOS takes figOS apps (kind 3) only, and only figOS takes them
             let figosApp = parseHeader(pkg)?.kind == kindWasm
-            if watch.loader?.figos == true {
+            if loader.figos {
                 guard figosApp else {
                     error = Failure(title: failed, message: String(localized: "Your watch runs figOS, which takes figOS apps only. \(title) is an app for the App Loader."))
                     return
                 }
                 let id = try await FirmwareModel.installFigos(pkg) { p in Task { @MainActor in self.progress[name] = p } }
-                StoreApps.shared.savePage(nil, for: id)
                 DevLog.shared.log("\(id) installed on figOS")
                 if let slug { Analytics.track("app_installed", ["app": slug]) }
                 await watch.check()
@@ -543,8 +560,10 @@ struct AppsTab: View {
                 error = Failure(title: failed, message: String(localized: "\(title) is made for another watch model and can't run on this one."))
                 return
             }
-            try await FirmwareModel.install(pkg) { p in Task { @MainActor in self.progress[name] = p } }
-            StoreApps.shared.savePage(page, for: name, header: parseHeader(pkg))
+            try await FirmwareModel.install(pkg, expectedWatch: watchID) { p in Task { @MainActor in self.progress[name] = p } }
+            if let header = parseHeader(pkg), header.kind == 0 {
+                StoreApps.shared.savePage(page, for: header.name, header: header, watchID: watchID.uuidString)
+            }
             DevLog.shared.log("\(name) installed")
             if let slug { Analytics.track("app_installed", ["app": slug]) }
             await watch.check()
@@ -581,7 +600,7 @@ extension AppUpdates {
             Analytics.track("app_removed", ["app": name])
             // as iOS does on uninstall: a reinstall asks again
             Permissions.shared.reset(name)
-            StoreApps.shared.savePage(nil, for: name)
+            StoreApps.shared.savePage(nil, for: name, watchID: target.watchID?.uuidString)
             PhoneServices.storage.clear(name) // its data on the phone goes with it; Reset permissions keeps it
             await watch.check()
         } catch InstallError.busy {

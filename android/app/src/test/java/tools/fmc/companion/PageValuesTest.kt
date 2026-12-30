@@ -1,7 +1,9 @@
 package tools.fmc.companion
 
 import tools.fmc.companion.wire.KeyValueStore
+import tools.fmc.companion.wire.LoaderState
 import tools.fmc.companion.wire.PackageHeader
+import tools.fmc.companion.wire.Stub
 import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -11,6 +13,36 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PageValuesTest {
+    @Test fun transfersAndReadsUseTheirOwnWatch() {
+        val saved = mutableMapOf<String?, MutableMap<String, String?>>()
+        val pages = WatchPages("first") { id ->
+            val data = saved.getOrPut(id) { mutableMapOf() }
+            LocalPages(data) { name, page -> data[name] = page }
+        }
+        val header = PackageHeader(0, "timer", 1, 10)
+        pages.bundled.replace("timer", "one", header)
+        val other = LoaderState(Stub(14, 4), null, emptyMap(), watchId = "second")
+        pages.reconcile(other, "first")
+        assertNull(pages.bundled.html("timer"))
+        assertEquals("one", pages.forWatch("first").html("timer"))
+        pages.bundled.replace("timer", "two", header)
+        pages.forWatch("first").replace("timer", "updated", header)
+        assertEquals("two", pages.bundled.html("timer"))
+        pages.reconcile(other.copy(watchId = "first", apps = mapOf(1 to header)), "second")
+        assertEquals("updated", pages.bundled.html("timer"))
+        pages.forWatch("second").replace("timer", null)
+        assertEquals("updated", pages.bundled.html("timer"))
+        assertNull(pages.forWatch("second").html("timer"))
+    }
+
+    @Test fun oversizedFileStopsAfterOneExtraByte() {
+        val limit = 1 shl 20
+        assertEquals(limit, AppUpdates.readPackage(ByteArray(limit).inputStream())?.size)
+        val input = ByteArray(limit + 100).inputStream()
+        assertNull(AppUpdates.readPackage(input))
+        assertEquals(99, input.available())
+    }
+
     @Test fun pageBelongsToTheInstalledBuild() {
         val header = PackageHeader(0, "timer", 1, 10)
         val saved = mutableMapOf<String, String?>()
